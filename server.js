@@ -30,7 +30,7 @@ app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Op
  const c=(req.headers.cookie||'').match(/sid=([a-f0-9]+)/);const uid=c&&sess.get(c[1]);req.user=uid&&db.users.find(u=>u.id==uid);req.sid=c&&c[1];next()});
 const need=(req,res,next)=>req.user?next():res.status(401).json({error:'Login required'});
 const adm=(req,res,next)=>req.user&&req.user.role=='admin'?next():res.status(403).json({error:'Forbidden'});
-const me=u=>u&&{id:u.id,name:u.name,email:u.email,role:u.role,created:u.created};
+const me=u=>u&&{id:u.id,name:u.name,email:u.email,role:u.role,created:u.created,coins:+u.coins||0,reseller:!!u.reseller};
 app.set('trust proxy',1);
 const login=(req,res,u)=>{const t=crypto.randomBytes(24).toString('hex');sess.set(t,u.id);res.set('Set-Cookie',`sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure?'; Secure':''}`)};
 app.post('/api/register',(req,res)=>{const{name,email,password}=req.body;
@@ -51,18 +51,42 @@ app.post('/api/google',async(req,res)=>{try{const cid=db.settings.googleClientId
  login(req,res,u);res.json(me(u))}catch(e){res.status(500).json({error:'Google sign-in failed'})}});
 app.post('/api/logout',(req,res)=>{sess.delete(req.sid);res.set('Set-Cookie','sid=; Max-Age=0; Path=/');res.json({})});
 app.get('/api/me',(req,res)=>res.json(me(req.user)||null));
-app.get('/api/public',(req,res)=>res.json({settings:db.settings,products:db.products.map(({file,filePass,...p})=>({...p,hasFile:!!file})),faqs:db.faqs,reviews:(db.reviews||[]).map(r=>({id:r.id,productId:r.productId,rating:r.rating,text:r.text,name:mask(r.name),created:r.created}))}));
-app.post('/api/orders',need,(req,res)=>{const b=req.body,p=db.products.find(p=>p.id==b.productId);
- if(!p)return res.status(400).json({error:'Product not found'});
+app.get('/api/public',(req,res)=>res.json({settings:db.settings,products:pubProducts(req.user),faqs:db.faqs,reviews:(db.reviews||[]).map(r=>({id:r.id,productId:r.productId,rating:r.rating,text:r.text,name:mask(r.name),created:r.created}))}));
+// ==WALLET-START==
+const coinR=n=>Math.round(+n*100)/100,bal=u=>+u.coins||0;
+function addTxn(u,a,type,note){(db.txns=db.txns||[]).push({id:id(),userId:u.id,amount:a,type,note:String(note||'').slice(0,160),balance:bal(u),at:Date.now()});if(db.txns.length>6000)db.txns.splice(0,db.txns.length-6000)}
+function credit(u,a,type,note){u.coins=coinR(bal(u)+a);addTxn(u,a,type,note)}
+function debit(u,a,type,note){if(bal(u)+1e-9<a)return false;u.coins=coinR(bal(u)-a);addTxn(u,-a,type,note);return true}
+const unit=(u,p,v)=>{const rp=+(v?v.rprice:p.rprice)||0,pr=+(v?v.price:p.price)||0;return u&&u.reseller&&rp>0?rp:pr};
+const pubProducts=u=>{const ad=u&&u.role=='admin';return db.products.filter(p=>ad||!p.hidden).map(({file,filePass,...p})=>{const q={...p,hasFile:!!file};if(!ad){delete q.autoText;delete q.rprice;delete q.pkg;q.price=unit(u,p,null);if(q.variants)q.variants=q.variants.map(v=>({label:v.label,price:unit(u,p,v),out:!!v.out}))}return q})};
+const siteUrl=()=>(db.settings.siteUrl||process.env.SITE_URL||'https://dhaneycheats.shop').replace(/\/$/,'');
+async function supplierBuy(S,pkg){const base=String(S.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,''),site=siteUrl();
+ const r=await fetch(base+'/buy',{method:'POST',headers:{'X-API-Key':S.key,'Content-Type':'application/x-www-form-urlencoded',Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'},body:new URLSearchParams({package_id:String(pkg),quantity:'1'}).toString()});
+ const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok)throw new Error((j.error&&j.error.message)||'supplier error '+r.status);
+ const keys=((j.data&&j.data.keys)||[]).map(String);if(!keys.length)throw new Error('supplier returned no key');return{keys,oid:j.data.order_id}}
+async function autoDeliver(o,p,v){const pkg=String((v&&v.pkg)||p.pkg||'').trim(),S=(db.private||{}).supplier||{};let text='';
+ if(pkg&&S.key){const r=await supplierBuy(S,pkg);text=r.keys.join('\n');o.supplierRef=r.oid}
+ if(p.autoText)text+=(text?'\n':'')+p.autoText;
+ if(text||p.file){o.delivery=text;o.status='completed';o.done=Date.now();return'done'}return'manual'}
+// ==WALLET-END==
+app.post('/api/orders',need,async(req,res)=>{const b=req.body,p=db.products.find(p=>p.id==b.productId);
+ if(!p||(p.hidden&&req.user.role!='admin'))return res.status(400).json({error:'Product not found'});
  if(p.maintenance)return res.status(400).json({error:'This product is under maintenance'});
  const v=(p.variants||[]).find(v=>v.label==b.variant);if((p.variants||[]).length&&!v)return res.status(400).json({error:'Select an option'});
  if(v&&v.out)return res.status(400).json({error:'This option is out of stock'});
  if(p.infoLabel&&!String(b.info||'').trim())return res.status(400).json({error:p.infoLabel+' is required'});
  if(!/^[0-9+\s-]{7,16}$/.test(b.whatsapp||''))return res.status(400).json({error:'Valid WhatsApp number required'});
- if(!['esewa','khalti','bank'].includes(b.method))return res.status(400).json({error:'Choose payment method'});
- if(!/^data:image\//.test(b.proof||''))return res.status(400).json({error:'Please upload your payment screenshot'});
- const o={id:'DC-'+Date.now().toString(36).toUpperCase(),userId:req.user.id,productId:p.id,productName:p.name,img:p.img,variant:v?v.label:'',price:v?v.price:p.price,whatsapp:b.whatsapp,info:String(b.info||'').slice(0,200),infoLabel:p.infoLabel||'',method:b.method,proof:String(b.proof||'').slice(0,4e6),status:'pending',delivery:'',created:Date.now()};
- db.orders.push(o);save();res.json({id:o.id})});
+ const wallet=b.method=='wallet';
+ if(!wallet&&!['esewa','khalti','bank'].includes(b.method))return res.status(400).json({error:'Choose payment method'});
+ if(!wallet&&!/^data:image\//.test(b.proof||''))return res.status(400).json({error:'Please upload your payment screenshot'});
+ const price=unit(req.user,p,v);if(!(price>0))return res.status(400).json({error:'Price is not set for this product'});
+ const o={id:'DC-'+Date.now().toString(36).toUpperCase()+id().slice(0,2).toUpperCase(),userId:req.user.id,productId:p.id,productName:p.name,img:p.img,variant:v?v.label:'',price,whatsapp:b.whatsapp,info:String(b.info||'').slice(0,200),infoLabel:p.infoLabel||'',method:b.method,proof:wallet?'':String(b.proof||'').slice(0,4e6),status:'pending',delivery:'',created:Date.now()};
+ if(wallet){if(!debit(req.user,price,'purchase','Order '+o.id+' · '+p.name))return res.status(400).json({error:'Not enough coins. Please add coins to your wallet first.'});
+  o.status='processing';o.paid=true;db.orders.push(o);save();
+  try{await autoDeliver(o,p,v)}catch(e){db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();return res.status(400).json({error:'Delivery failed ('+e.message+'). Your coins were refunded.'})}
+  if(o.status=='completed')try{notifyDiscord(o)}catch(e){}
+  save();return res.json({id:o.id,status:o.status})}
+ db.orders.push(o);save();res.json({id:o.id,status:o.status})});
 app.get('/api/orders',need,(req,res)=>res.json(db.orders.filter(o=>o.userId==req.user.id).reverse().map(o=>{const p=db.products.find(p=>p.id==o.productId)||{},f=o.file||p.file,ok=o.status=='completed';return{...o,proof:undefined,file:undefined,delivery:ok?o.delivery:'',fileName:ok&&f?f.name:'',fileSize:ok&&f?f.size:0,filePass:ok&&f?(p.filePass||''):''}})));
 app.get('/api/orders/:id/download',need,async(req,res)=>{const o=db.orders.find(o=>o.id==req.params.id);if(!o)return res.status(404).send('Not found');
  if(!(o.userId==req.user.id&&o.status=='completed')&&req.user.role!='admin')return res.status(403).send('Not allowed');
@@ -71,9 +95,10 @@ app.get('/api/orders/:id/download',need,async(req,res)=>{const o=db.orders.find(
  if(!fs.existsSync(f.path))return res.status(404).send('File missing');res.download(f.path,f.name)});
 app.get('/api/admin/orders',adm,(req,res)=>res.json(db.orders.slice().reverse().map(o=>({...o,file:undefined,fileName:o.file?o.file.name:'',pFile:!!(db.products.find(p=>p.id==o.productId)||{}).file,user:(db.users.find(u=>u.id==o.userId)||{}).email}))));
 app.put('/api/admin/orders/:id',adm,(req,res)=>{const o=db.orders.find(o=>o.id==req.params.id);if(!o)return res.status(404).json({});
- if(['pending','processing','completed','canceled'].includes(req.body.status))o.status=req.body.status;if(o.status=='completed'&&!o.done){o.done=Date.now();notifyDiscord(o)}o.delivery=String(req.body.delivery||'').slice(0,5000);save();res.json({})});
+ if(['pending','processing','completed','canceled'].includes(req.body.status))o.status=req.body.status;if(o.status=='completed'&&!o.done){o.done=Date.now();notifyDiscord(o)}
+ if(o.status=='canceled'&&o.paid&&!o.refunded){const u=db.users.find(u=>u.id==o.userId);if(u){credit(u,+o.price||0,'refund','Order '+o.id+' canceled');o.refunded=true}}o.delivery=String(req.body.delivery||'').slice(0,5000);save();res.json({})});
 app.put('/api/admin/products',adm,(req,res)=>{const p=req.body,cs=String(p.category||'GENERAL').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean).slice(0,10);let x=db.products.find(a=>a.id==p.id);if(!x){x={id:id()};db.products.push(x)}
- Object.assign(x,{name:String(p.name||'').slice(0,100),category:cs[0]||'GENERAL',categories:cs.length?cs:['GENERAL'],price:+p.price||0,oldPrice:+p.oldPrice||0,imgs:(Array.isArray(p.imgs)&&p.imgs.filter(Boolean).length?p.imgs.filter(Boolean).slice(0,3):(x.imgs||[x.img].filter(Boolean))),maintenance:!!p.maintenance,popular:!!p.popular,infoLabel:String(p.infoLabel||'').slice(0,40),filePass:p.filePass?String(p.filePass).slice(0,200):(x.filePass||''),desc:String(p.desc||''),video:String(p.video||''),variants:(p.variants||[]).filter(v=>v.label).map(v=>({label:String(v.label),price:+v.price||0,out:!!v.out}))});x.img=(x.imgs||[])[0]||'';save();res.json({id:x.id})});
+ Object.assign(x,{name:String(p.name||'').slice(0,100),category:cs[0]||'GENERAL',categories:cs.length?cs:['GENERAL'],price:+p.price||0,oldPrice:+p.oldPrice||0,imgs:(Array.isArray(p.imgs)&&p.imgs.filter(Boolean).length?p.imgs.filter(Boolean).slice(0,3):(x.imgs||[x.img].filter(Boolean))),maintenance:!!p.maintenance,popular:!!p.popular,hidden:!!p.hidden,rprice:+p.rprice||0,pkg:String(p.pkg||'').trim().slice(0,20),autoText:String(p.autoText||'').slice(0,5000),infoLabel:String(p.infoLabel||'').slice(0,40),filePass:p.filePass?String(p.filePass).slice(0,200):(x.filePass||''),desc:String(p.desc||''),video:String(p.video||''),variants:(p.variants||[]).filter(v=>v.label).map(v=>({label:String(v.label),price:+v.price||0,rprice:+v.rprice||0,pkg:String(v.pkg||'').trim().slice(0,20),out:!!v.out}))});x.img=(x.imgs||[])[0]||'';save();res.json({id:x.id})});
 app.delete('/api/admin/products/:id',adm,(req,res)=>{db.products=db.products.filter(p=>p.id!=req.params.id);save();res.json({})});
 app.put('/api/admin/faqs',adm,(req,res)=>{db.faqs=(req.body||[]).map(f=>({q:String(f.q||''),a:String(f.a||''),video:String(f.video||'')}));save();res.json({})});
 const RATE_DEF={INR:0.625,USDT:0.0071,BDT:0.87,PKR:2.0};
@@ -92,7 +117,7 @@ app.get('/api/admin/hooks',adm,(req,res)=>{const u=(db.hooks||{}).proof||'';res.
 app.put('/api/admin/hooks',adm,(req,res)=>{db.hooks=db.hooks||{};if(req.body.remove){delete db.hooks.proof}else{const u=String(req.body.proof||'').trim();if(!HOOK_RX.test(u))return res.status(400).json({error:'That is not a valid Discord webhook URL'});db.hooks.proof=u}save();res.json({})});
 app.post('/api/admin/hooks/test',adm,async(req,res)=>{res.json({ok:await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}))})});
 app.put('/api/admin/settings',adm,(req,res)=>{Object.assign(db.settings,{brand:req.body.brand||'DHANEY CHEATS',logo:req.body.logo||'',whatsapp:req.body.whatsapp||'',bank:req.body.bank||'',qr:req.body.qr||{},popup:{telegram:String((req.body.popup||{}).telegram||'').slice(0,4e6),discord:String((req.body.popup||{}).discord||'').slice(0,4e6)},rates:cleanRates(req.body.rates),autoRates:req.body.autoRates!==false,googleClientId:String(req.body.googleClientId||'').trim().slice(0,200),social:Object.fromEntries(Object.entries(req.body.social||{}).filter(([k,v])=>/^https?:\/\//.test(v)).map(([k,v])=>[k,String(v).slice(0,300)]))});save();res.json({})});
-app.get('/api/admin/users',adm,(req,res)=>res.json(db.users.map(me)));
+app.get('/api/admin/users',adm,(req,res)=>res.json(db.users.map(u=>({...me(u),orders:db.orders.filter(o=>o.userId==u.id).length}))));
 app.put('/api/admin/products/:id/maintenance',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.maintenance=!!req.body.on;save();res.json({})});
 app.get('/api/admin/backup',adm,(req,res)=>{res.set('Content-Disposition','attachment; filename=dhaney-backup-'+new Date().toISOString().slice(0,10)+'.json');res.type('json').send(JSON.stringify(db))});
 const lmask=n=>{const w=String(n||'Customer').trim().split(/\s+/)[0].toUpperCase();return w.length<4?w[0]+'***':w.slice(0,2)+'***'+w.slice(-1)};
@@ -106,6 +131,27 @@ app.post('/api/reviews',need,(req,res)=>{const b=req.body,p=db.products.find(p=>
 app.delete('/api/admin/reviews/:id',adm,(req,res)=>{db.reviews=(db.reviews||[]).filter(r=>r.id!=req.params.id);save();res.json({})});
 app.delete('/api/admin/orders/:id',adm,(req,res)=>{const o=db.orders.find(o=>o.id==req.params.id);if(!o)return res.status(404).json({error:'Not found'});rmStored(o.file);db.orders=db.orders.filter(x=>x.id!=o.id);save();res.json({})});
 app.put('/api/admin/cat-order',adm,(req,res)=>{const a=Array.isArray(req.body.order)?req.body.order:[];db.settings.catOrder=[...new Set(a.map(s=>String(s).trim().toUpperCase().slice(0,60)).filter(Boolean))].slice(0,60);save();res.json({})});
+app.post('/api/topups',need,(req,res)=>{const b=req.body,amt=Math.floor(+b.amount);
+ if(!(amt>=50&&amt<=200000))return res.status(400).json({error:'Enter an amount between 50 and 200,000'});
+ if(!['esewa','khalti','bank'].includes(b.method))return res.status(400).json({error:'Choose payment method'});
+ if(!/^data:image\//.test(b.proof||''))return res.status(400).json({error:'Please upload your payment screenshot'});
+ if((db.topups||[]).filter(t=>t.userId==req.user.id&&t.status=='pending').length>=5)return res.status(400).json({error:'You already have 5 pending top-ups. Please wait for approval.'});
+ (db.topups=db.topups||[]).push({id:'TP-'+Date.now().toString(36).toUpperCase()+id().slice(0,2).toUpperCase(),userId:req.user.id,amount:amt,method:b.method,proof:String(b.proof).slice(0,4e6),status:'pending',created:Date.now()});save();res.json({})});
+app.get('/api/topups',need,(req,res)=>res.json((db.topups||[]).filter(t=>t.userId==req.user.id).reverse().slice(0,20).map(({proof,...t})=>t)));
+app.get('/api/wallet',need,(req,res)=>res.json((db.txns||[]).filter(t=>t.userId==req.user.id).reverse().slice(0,30)));
+app.get('/api/admin/topups',adm,(req,res)=>res.json((db.topups||[]).slice().reverse().slice(0,100).map(t=>{const u=db.users.find(u=>u.id==t.userId)||{};return{...t,user:u.email,name:u.name}})));
+app.put('/api/admin/topups/:id',adm,(req,res)=>{const t=(db.topups||[]).find(t=>t.id==req.params.id);if(!t)return res.status(404).json({error:'Not found'});if(t.status!='pending')return res.status(400).json({error:'Already '+t.status});
+ if(req.body.action=='approve'){const u=db.users.find(u=>u.id==t.userId);if(!u)return res.status(400).json({error:'User not found'});credit(u,t.amount,'topup','Top-up '+t.id+' ('+t.method+')');t.status='approved'}
+ else if(req.body.action=='reject')t.status='rejected';else return res.status(400).json({error:'Bad action'});t.done=Date.now();save();res.json({})});
+app.post('/api/admin/users/:id/coins',adm,(req,res)=>{const u=db.users.find(u=>u.id==req.params.id);if(!u)return res.status(404).json({error:'User not found'});const a=coinR(req.body.amount);if(!a||Math.abs(a)>1e6)return res.status(400).json({error:'Enter a valid amount'});const note=String(req.body.note||'').slice(0,120)||'Admin adjustment';
+ if(a>0)credit(u,a,'admin',note);else if(!debit(u,-a,'admin',note))return res.status(400).json({error:'User has only '+bal(u)+' coins'});save();res.json({coins:u.coins})});
+app.put('/api/admin/users/:id/reseller',adm,(req,res)=>{const u=db.users.find(u=>u.id==req.params.id);if(!u)return res.status(404).json({error:'User not found'});u.reseller=!!req.body.on;save();res.json({})});
+app.put('/api/admin/products/:id/hidden',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.hidden=!!req.body.on;save();res.json({})});
+app.get('/api/admin/stats',adm,(req,res)=>{const d=new Date();d.setHours(0,0,0,0);const done=db.orders.filter(o=>o.status=='completed'),sum=a=>a.reduce((s,o)=>s+(+o.price||0),0);
+ res.json({revenue:sum(done),today:sum(done.filter(o=>(o.done||o.created)>=d.getTime())),orders:db.orders.length,pending:db.orders.filter(o=>o.status=='pending').length,completed:done.length,topups:(db.topups||[]).filter(t=>t.status=='pending').length,users:db.users.length,resellers:db.users.filter(u=>u.reseller).length,coins:db.users.reduce((s,u)=>s+(+u.coins||0),0),products:db.products.length})});
+app.get('/api/admin/supplier',adm,(req,res)=>{const s=(db.private||{}).supplier||{};res.json({url:s.url||'https://bdpanelofficial.com/api/v1',set:!!s.key,tail:s.key?String(s.key).slice(-4):''})});
+app.put('/api/admin/supplier',adm,(req,res)=>{db.private=db.private||{};const s=db.private.supplier=db.private.supplier||{};if(req.body.url!==undefined)s.url=String(req.body.url).trim().replace(/\/$/,'').slice(0,200);if(req.body.key)s.key=String(req.body.key).trim().slice(0,200);save();res.json({})});
+app.post('/api/admin/supplier/test',adm,async(req,res)=>{try{const s=(db.private||{}).supplier||{};if(!s.key)return res.json({ok:false,msg:'No API key saved yet'});const site=siteUrl(),r=await fetch(String(s.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,'')+'/me',{headers:{'X-API-Key':s.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}}),j=await r.json().catch(()=>({}));res.json({ok:!!j.ok,msg:j.ok?JSON.stringify(j.data).slice(0,300):((j.error&&j.error.message)||'HTTP '+r.status)})}catch(e){res.json({ok:false,msg:e.message})}});
 const kinds={orders:()=>db.orders,products:()=>db.products};
 app.post('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(!o)return res.status(404).json({error:'Not found'});
  recv(req,res,async f=>{try{await rmStored(o.file);o.file=await keep(f);save();res.json({name:f.name})}catch(e){res.status(400).json({error:e.message})}})});
