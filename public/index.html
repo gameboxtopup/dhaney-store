@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dhaney Cheats</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0b0b12"><title>Dhaney Cheats</title>
 <style>
 :root{--bg:#0b0b12;--card:#14141f;--line:#262636;--tx:#e9e9f2;--mu:#8b8ba3;--ac:#ff3b4e;--ac2:#ffb020;--ok:#22c55e}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
@@ -72,6 +72,23 @@ input,select,textarea{font-size:16px}.btn{min-height:42px}.btn.s{min-height:36px
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;margin-bottom:8px}
 .stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}.stat{display:flex;gap:12px;align-items:center;padding:14px}.si{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px}.sv{font-size:20px;font-weight:800}.sl{color:var(--mu);font-size:12px}.quick{margin-top:16px}
 .modal>div.wide{max-width:680px}
+html{-webkit-text-size-adjust:100%}img,video,iframe{max-width:100%}pre{overflow-x:auto}
+.pc img{aspect-ratio:4/3}.pc .b{padding:10px 12px 12px}
+.pc .desc{min-height:0;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;margin:3px 0 6px}
+.cb{margin-top:8px;gap:5px}.cb .btn{padding:7px}
+@media(max-width:760px){
+.pc img{aspect-ratio:4/3}.pc .b{padding:8px 10px 10px}
+.pc .b>div:first-child{font-size:13px;line-height:1.25}
+.pc .desc{margin:2px 0 6px;font-size:11px}.price{font-size:13px}
+.cb{flex-direction:row;gap:6px;margin-top:8px}
+.cb .btn{min-height:34px;padding:6px 4px;font-size:11px}
+.cb .btn:not(.o){flex:1}.cb .btn.o{flex:0 0 38px;font-size:0}.cb .btn.o::before{content:'▶';font-size:13px}
+.live{font-size:9px;padding:2px 6px;right:6px;top:6px}.tag{font-size:10px}
+#mi{aspect-ratio:4/3;object-fit:cover}
+.two button[onclick="buy()"]{position:sticky;bottom:calc(76px + env(safe-area-inset-bottom));z-index:6;box-shadow:0 8px 24px #000a}
+.sec{font-size:14px}.hero h1{font-size:26px}
+}
+@media(max-width:360px){.w{padding:0 10px}.grid{gap:8px}#auth .btn{padding:5px 8px;font-size:11px}.wchip{padding:4px 8px;font-size:12px}.logo img{height:28px}.pc .b{padding:7px 8px 9px}}
 </style></head><body>
 <header><div class="w nav"><a href="#/" class="logo" id="logo"></a><span class="sp"></span>
 <div class="nl"><a class="l" href="#/">Home</a><a class="l" href="#/shop">Shop</a><a class="l" href="#/faq">FAQ / Tutorials</a></div><span id="auth"></span></div></header>
@@ -112,7 +129,7 @@ async function boot(){const d=await api('public');S=d.settings;P=d.products;FQ=d
  $('#wa').href='https://wa.me/'+(S.whatsapp||'').replace(/\D/g,'');curInit();$('#wa').style.display=S.whatsapp?'flex':'none';socials();
  $('#auth').innerHTML=U?`<a class="wchip" href="#/account" title="Wallet">🪙 ${coinF(U.coins)}</a> <a class="btn g s" href="#/account">👤 Dashboard</a> ${U.role=='admin'?'<a class="btn s" href="#/admin">Admin</a>':''} <button class="btn g s" onclick="out()">Logout</button>`:`<a class="btn s" href="#/login">Login / Sign up</a>`;route()}
 async function out(){await api('logout','POST');U=null;location.hash='#/';boot()}
-function card(p){const mt=p.maintenance,oos=!mt&&p.variants&&p.variants.length>0&&p.variants.every(v=>v.out);return`<div class="card pc" onclick="location.hash='#/p/${p.id}'"><div style="position:relative">${p.oldPrice>p.price?`<span class="tag" style="position:absolute;left:8px;top:8px">${Math.round(100-p.price/p.oldPrice*100)}% OFF</span>`:''}<span class="live" style="${mt?'background:#431407;color:#fb923c;border-color:#9a3412':oos?'background:#450a0a;color:#f87171;border-color:#991b1b':''}">${mt?'⏳ UPDATING':oos?'OUT OF STOCK':'● LIVE'}</span><img src="${p.img}" alt="" style="${mt?'opacity:.5;filter:grayscale(.6)':''}"></div><div class="b"><div style="font-weight:700">${esc(p.name)}</div><div class="desc">${esc((p.desc||'').split('\n')[0].slice(0,70))}</div>${p.oldPrice>p.price?`<span class="old">${rs(p.oldPrice)}</span>`:''}<span class="price">${p.variants&&p.variants.length?'From '+rs(Math.min(...p.variants.map(v=>v.price))):rs(p.price)}</span><div class="cb"><button class="btn s o" onclick="event.stopPropagation();demo('${p.id}')">▶ DEMO &amp; SETUP</button><button class="btn s" ${mt||oos?'disabled':''} onclick="event.stopPropagation();location.hash='#/p/${p.id}'">${mt||oos?'UNABLE TO BUY':'BUY NOW'}</button></div></div></div>`}
+function card(p){const mt=p.maintenance,oos=!mt&&p.variants&&p.variants.length>0&&p.variants.every(v=>v.out);return`<div class="card pc" onclick="location.hash='#/p/${p.id}'"><div style="position:relative">${p.oldPrice>p.price?`<span class="tag" style="position:absolute;left:8px;top:8px">${Math.round(100-p.price/p.oldPrice*100)}% OFF</span>`:''}<span class="live" style="${mt?'background:#431407;color:#fb923c;border-color:#9a3412':oos?'background:#450a0a;color:#f87171;border-color:#991b1b':''}">${mt?'⏳ UPDATING':oos?'OUT OF STOCK':'● LIVE'}</span><img src="${p.img}" alt="" onerror="this.style.opacity=0" style="${mt?'opacity:.5;filter:grayscale(.6)':''}"></div><div class="b"><div style="font-weight:700">${esc(p.name)}</div><div class="desc">${esc((p.desc||'').split('\n')[0].slice(0,70))}</div>${p.oldPrice>p.price?`<span class="old">${rs(p.oldPrice)}</span>`:''}<span class="price">${p.variants&&p.variants.length?'From '+rs(Math.min(...p.variants.map(v=>v.price))):rs(p.price)}</span><div class="cb"><button class="btn s o" onclick="event.stopPropagation();demo('${p.id}')">▶ DEMO &amp; SETUP</button><button class="btn s" ${mt||oos?'disabled':''} onclick="event.stopPropagation();location.hash='#/p/${p.id}'">${mt||oos?'UNABLE TO BUY':'BUY NOW'}</button></div></div></div>`}
 function demo(id){const p=P.find(x=>x.id==id);if(!p.video){location.hash='#/p/'+id;return}modal(`<h3 style="margin-top:0">${esc(p.name)} — Demo &amp; Setup</h3>${video(p.video)}<div style="margin-top:12px"><button class="btn g" onclick="modal()">Close</button></div>`)}
 const pcats=p=>p.categories&&p.categories.length?p.categories:[p.category];
 const tabs=()=>{const t=[];if(P.some(p=>p.popular))t.push('POPULAR');t.push('ALL',...orderedCats());if(P.some(p=>p.maintenance))t.push('UPDATING');return t};
@@ -193,7 +210,7 @@ ${['INR','USDT','BDT','PKR'].map(k=>`<label>${k}</label><input type="number" ste
  if(AT=='categories'){catWork=orderedCats();body=`<p style="color:var(--mu)">Choose which category shows first in the shop and on the home page. Use ▲ ▼ to move a category, then press Save.</p><div id="cw">${catRows()}</div><button class="btn" onclick="saveCatOrder()">Save order</button>`}
  if(AT=='backup'){body=`<p>Download a copy of all your products, orders, users and settings. Do this every few days and keep the file safe (Google Drive or USB).</p><a class="btn" href="/api/admin/backup">⬇ Download backup</a><p style="color:var(--mu);margin-top:14px">Note: this saves your data. Keep the original files you uploaded for customers on your own computer too.</p>`}
  if(AT=='users'){const u=await api('admin/users');body=`<input placeholder="Search name or email…" oninput="usrFilter(this.value)"><div id="ul">${u.map(userRow).join('')}</div>`}
- return`<h1>Admin panel</h1><div>${tabs.map(t=>`<span class="pill ${t==AT?'on':''}" onclick="AT='${t}';route()">${(t=='topups'?'top-ups':t).toUpperCase()}</span>`).join('')}</div><div style="margin-top:16px">${body}</div>`}
+ return`<h1>Admin panel</h1><div class="tabs" style="justify-content:flex-start">${tabs.map(t=>`<span class="pill ${t==AT?'on':''}" onclick="AT='${t}';route()">${(t=='topups'?'top-ups':t).toUpperCase()}</span>`).join('')}</div><div style="margin-top:16px">${body}</div>`}
 const faqRow=f=>`<div class="card fr" style="padding:12px;margin-bottom:10px"><input placeholder="Question (e.g. How to buy?)" value="${esc(f.q)}"><textarea rows="2" placeholder="Answer">${esc(f.a)}</textarea><input placeholder="YouTube / video link (optional)" value="${esc(f.video)}"><button class="btn g s" onclick="this.parentNode.remove()">Remove</button></div>`;
 async function upFile(kind,id,inp){const f=$('#'+inp).files[0];if(!f)return alert('Choose a file first');modal('<p>Uploading '+esc(f.name)+'… please wait, do not close this page.</p>');
  try{const r=await fetch(`/api/admin/${kind}/${id}/file`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();if(!r.ok)throw new Error(j.error);await boot();alert('Uploaded ✔')}catch(e){modal();alert(e.message)}}
