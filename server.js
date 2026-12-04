@@ -83,7 +83,7 @@ app.post('/api/orders',need,async(req,res)=>{const b=req.body,p=db.products.find
  const o={id:'DC-'+Date.now().toString(36).toUpperCase()+id().slice(0,2).toUpperCase(),userId:req.user.id,productId:p.id,productName:p.name,img:'/img/p/'+p.id+'/0',variant:v?v.label:'',price,whatsapp:b.whatsapp,info:String(b.info||'').slice(0,200),infoLabel:p.infoLabel||'',method:b.method,proof:wallet?'':String(b.proof||'').slice(0,4e6),status:'pending',delivery:'',created:Date.now()};
  if(wallet){if(!debit(req.user,price,'purchase','Order '+o.id+' · '+p.name))return res.status(400).json({error:'Not enough coins. Please add coins to your wallet first.'});
   o.status='processing';o.paid=true;db.orders.push(o);save();
-  try{await autoDeliver(o,p,v)}catch(e){db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();console.log('auto-delivery failed for',o.id,e.message);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};return res.status(400).json({error:'This item is temporarily unavailable. Your coins were refunded. Please try again later.'})}
+  try{await autoDeliver(o,p,v)}catch(e){db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};return res.status(400).json({error:'This item is temporarily unavailable. Your coins were refunded. Please try again later.'})}
   if(o.status=='completed')try{notifyDiscord(o)}catch(e){}
   pushAdmins({title:'💰 Wallet order',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price,url:'/#/admin'});save();return res.json({id:o.id,status:o.status})}
  db.orders.push(o);save();pushAdmins({title:'🛒 New order to verify',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price+' · '+o.method.toUpperCase(),url:'/#/admin'});res.json({id:o.id,status:o.status})});
@@ -99,7 +99,7 @@ app.put('/api/admin/orders/:id',adm,async(req,res)=>{const o=db.orders.find(o=>o
  const typed=String(req.body.delivery||'').trim();let auto=false,warn='';
  if(o.status=='processing'&&!o.paid&&!o.autoOk&&!typed){const p=db.products.find(p=>p.id==o.productId),v=p&&(p.variants||[]).find(v=>v.label==o.variant);
   if(p){try{const r=await autoDeliver(o,p,v);if(r=='done'){auto=true;o.autoOk=true}else warn='Payment verified. This product has no automatic delivery set up, so please deliver the key by hand.'}
-   catch(e){console.log('auto-delivery failed for',o.id,e.message);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};warn='Auto-delivery failed ('+String(e.message).slice(0,120)+'). The order stays "processing". Press Save again to retry, or deliver by hand.'}}}
+   catch(e){console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};warn='Auto-delivery failed ('+String(e.message).slice(0,120)+'). The order stays "processing". Press Save again to retry, or deliver by hand.'}}}
  if(o.status=='completed'&&!o.done)o.done=Date.now();
  if(o.status=='completed'&&prev!='completed'){try{notifyDiscord(o)}catch(e){}pushUser(o.userId,{title:'✅ Your order is ready',body:o.productName+(o.variant?' · '+o.variant:'')+' — open your dashboard to see your key.',url:'/#/account'})}
  if(o.status=='canceled'&&o.paid&&!o.refunded){const u=db.users.find(u=>u.id==o.userId);if(u){credit(u,+o.price||0,'refund','Order '+o.id+' canceled');o.refunded=true;pushUser(u.id,{title:'🪙 Coins refunded',body:'Rs '+o.price+' was returned to your wallet.',url:'/#/account'})}}
@@ -162,8 +162,8 @@ app.put('/api/admin/users/:id/reseller',adm,(req,res)=>{const u=db.users.find(u=
 app.put('/api/admin/products/:id/hidden',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.hidden=!!req.body.on;save();res.json({})});
 app.get('/api/admin/stats',adm,(req,res)=>{const d=new Date();d.setHours(0,0,0,0);const done=db.orders.filter(o=>o.status=='completed'),sum=a=>a.reduce((s,o)=>s+(+o.price||0),0);
  res.json({revenue:sum(done),today:sum(done.filter(o=>(o.done||o.created)>=d.getTime())),orders:db.orders.length,pending:db.orders.filter(o=>o.status=='pending').length,completed:done.length,topups:(db.topups||[]).filter(t=>t.status=='pending').length,users:db.users.length,resellers:db.users.filter(u=>u.reseller).length,coins:db.users.reduce((s,u)=>s+(+u.coins||0),0),products:db.products.length})});
-app.get('/api/admin/autoapi',adm,(req,res)=>{const s=(db.private||{}).supplier||{};res.json({url:s.url||'https://bdpanelofficial.com/api/v1',set:!!s.key,tail:s.key?String(s.key).slice(-4):'',err:(db.private||{}).lastAutoError||null})});
-app.put('/api/admin/autoapi',adm,(req,res)=>{db.private=db.private||{};const s=db.private.supplier=db.private.supplier||{};if(req.body.url!==undefined)s.url=String(req.body.url).trim().replace(/\/$/,'').slice(0,200);if(req.body.key)s.key=String(req.body.key).trim().slice(0,200);save();res.json({})});
+app.get('/api/admin/autoapi',adm,(req,res)=>{const s=(db.private||{}).supplier||{};res.json({url:s.url||'https://bdpanelofficial.com/api/v1',set:!!s.key,tail:s.key?String(s.key).slice(-4):'',err:(db.private||{}).lastAutoError||null,auto:!!s.autoSync,last:s.lastSync||null})});
+app.put('/api/admin/autoapi',adm,(req,res)=>{db.private=db.private||{};const s=db.private.supplier=db.private.supplier||{};if(req.body.url!==undefined)s.url=String(req.body.url).trim().replace(/\/$/,'').slice(0,200);if(req.body.key)s.key=String(req.body.key).trim().slice(0,200);if(req.body.autoSync!==undefined)s.autoSync=!!req.body.autoSync;save();res.json({})});
 app.post('/api/admin/autoapi/test',adm,async(req,res)=>{try{const s=(db.private||{}).supplier||{};if(!s.key)return res.json({ok:false,msg:'No API key saved yet'});const site=siteUrl(),r=await fetch(String(s.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,'')+'/me',{headers:{'X-API-Key':s.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}}),j=await r.json().catch(()=>({}));res.json({ok:!!j.ok,msg:j.ok?JSON.stringify(j.data).slice(0,300):((j.error&&j.error.message)||'HTTP '+r.status)})}catch(e){res.json({ok:false,msg:e.message})}});
 // ==MAIL-SEO-PUSH-START==
 let webpush=null;try{webpush=require('web-push')}catch(e){console.log('web-push is not installed: browser alerts are off')}
@@ -246,9 +246,52 @@ const dataImg=(s,res)=>{const m=/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(Stri
 app.get('/img/p/:id/:n',(req,res)=>{const p=db.products.find(x=>x.id==req.params.id);if(!p)return res.status(404).end();const n=+req.params.n||0;dataImg((p.imgs&&p.imgs[n])||(n==0?p.img:''),res)});
 app.get('/img/logo',(req,res)=>dataImg(db.settings.logo,res));
 // ==MAIL-SEO-PUSH-END==
+// ==STOCK-SYNC-START==
+// Reads the provider's product list and keeps options "out of stock" / products "under maintenance" up to date.
+function stockState(o){const yes=v=>v===true||v===1||v==='1'||/^(true|yes|on|active|enabled|available|in[ _-]?stock|live|online|open)$/i.test(String(v)),no=v=>v===false||v===0||v==='0'||/^(false|no|off|inactive|disabled|unavailable|out[ _-]?of[ _-]?stock|sold[ _-]?out|offline|closed|empty)$/i.test(String(v));
+ for(const k of['maintenance','under_maintenance','is_maintenance','updating'])if(k in o&&typeof o[k]!='object'&&yes(o[k]))return'maint';
+ for(const k of['status','state','availability','stock_status'])if(typeof o[k]=='string'){const s=o[k];if(/maint|updat|down|paused/i.test(s))return'maint';if(no(s))return'out';if(yes(s))return'in'}
+ for(const k of['stock','quantity','qty','available_stock','keys_left','remaining','in_stock_count'])if(k in o&&o[k]!==null&&o[k]!==''&&typeof o[k]!='object'&&!isNaN(+o[k]))return+o[k]>0?'in':'out';
+ for(const k of['in_stock','available','is_available','active','is_active','enabled','is_enabled','status'])if(k in o&&typeof o[k]!='object'){if(no(o[k]))return'out';if(yes(o[k]))return'in'}
+ return undefined}
+const STOCK_PARENT=/^(packages?|plans?|options?|variants?|items?|durations?|prices?|skus?)$/i;
+function stockWalk(node,out,pk,inherit){if(Array.isArray(node)){node.forEach(n=>stockWalk(n,out,pk,inherit));return}if(!node||typeof node!='object')return;
+ const own=stockState(node);let id;for(const k of['package_id','pkg_id','packageId'])if(node[k]!=null&&typeof node[k]!='object'){id=node[k];break}
+ if(id==null&&node.id!=null&&typeof node.id!='object'&&STOCK_PARENT.test(pk||''))id=node.id;
+ const st=own!==undefined?own:((inherit==='maint'||inherit==='out')?inherit:undefined);if(id!=null&&st!==undefined)out[String(id)]=st;
+ for(const k in node)if(/^\d+$/.test(k)&&node[k]&&typeof node[k]=='object'&&!Array.isArray(node[k])){const s=stockState(node[k]);if(s!==undefined&&out[k]===undefined)out[k]=s}
+ const next=(own==='maint'||own==='out')?own:inherit;for(const k in node)if(node[k]&&typeof node[k]=='object')stockWalk(node[k],out,k,next)}
+async function syncStock(dry){const S=(db.private||{}).supplier||{};if(!S.key)return{ok:false,msg:'No API key saved yet'};
+ const base=String(S.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,''),site=siteUrl();
+ const r=await fetch(base+'/products',{headers:{'X-API-Key':S.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}});
+ const txt=await r.text();let j=null;try{j=JSON.parse(txt)}catch(e){}
+ if(!r.ok||!j||j.ok===false)return{ok:false,msg:(j&&j.error&&j.error.message)||('the API answered HTTP '+r.status),sample:txt.slice(0,1200)};
+ const st={};stockWalk(j.data!==undefined?j.data:j,st,'',undefined);const now=Date.now(),changes=[];let mapped=0,matched=0;
+ for(const p of db.products){const states=[];
+  for(const v of(p.variants||[])){if(!v.pkg)continue;mapped++;const s=st[String(v.pkg)];if(s===undefined)continue;matched++;states.push(s);
+   if(s!='in'){if(!v.out){changes.push({name:p.name,option:v.label,to:s=='maint'?'maintenance':'out of stock'});if(!dry){v.out=true;v.autoOut=now;v.autoSrc='api'}}else if(v.autoOut&&!dry){v.autoOut=now;v.autoSrc='api'}}
+   else if(v.out&&v.autoOut){changes.push({name:p.name,option:v.label,to:'back in stock'});if(!dry){v.out=false;delete v.autoOut;delete v.autoSrc}}}
+  if(p.pkg&&!(p.variants||[]).length){mapped++;const s=st[String(p.pkg)];if(s!==undefined){matched++;states.push(s);
+   if(s!='in'){if(!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}}
+   else if(p.maintenance&&p.autoMaint){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
+  if(states.length&&(p.variants||[]).length){const allM=states.every(x=>x=='maint');
+   if(allM&&!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}
+   else if(!allM&&p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
+ const msg=matched?('checked '+matched+' of '+mapped+' options with an API ID, '+changes.length+' change'+(changes.length==1?'':'s')):(mapped?'the API answer has no stock information for your '+mapped+' options':'no option has an API package ID yet');
+ if(!dry){db.private.supplier.lastSync={at:now,msg};save();if(changes.length)pushAdmins({title:'🔄 Stock updated automatically',body:changes.slice(0,3).map(c=>c.name+' → '+c.to).join(' · ')+(changes.length>3?' …':''),url:'/#/admin'})}
+ return{ok:true,msg,changes,mapped,matched,sample:matched?'':txt.slice(0,1200)}}
+function markStockFail(p,v,e){try{const m=String(e&&e.message||e);
+ if(/balance|insufficient|funds|credit/i.test(m)){pushAdmins({title:'⚠️ Provider wallet may be empty',body:'A purchase failed: '+m.slice(0,80)+'. Top up your provider balance.',url:'/#/admin'});return}
+ if(!/stock|unavailable|sold|empty|not available|no key|out of/i.test(m))return;
+ if(v&&v.pkg){if(!v.out){v.out=true;v.autoOut=Date.now();v.autoSrc='fail';save();pushAdmins({title:'⚠️ Marked out of stock',body:p.name+' · '+v.label+' — the provider has no stock. It is tried again after 30 minutes.',url:'/#/admin'})}}
+ else if(p&&p.pkg&&!p.maintenance){p.maintenance=true;p.autoMaint=Date.now();p.autoSrc='fail';save();pushAdmins({title:'⚠️ Put under maintenance',body:p.name+' — the provider has no stock. It is tried again after 30 minutes.',url:'/#/admin'})}}catch(x){}}
+function expireAutoStock(){let ch=false;const now=Date.now(),L=30*60*1000;for(const p of db.products){(p.variants||[]).forEach(v=>{if(v.out&&v.autoOut&&v.autoSrc=='fail'&&now-v.autoOut>L){v.out=false;delete v.autoOut;delete v.autoSrc;ch=true}});if(p.maintenance&&p.autoMaint&&p.autoSrc=='fail'&&now-p.autoMaint>L){p.maintenance=false;delete p.autoMaint;delete p.autoSrc;ch=true}}if(ch)save();return ch}
+function startStockTimer(){setInterval(()=>{try{expireAutoStock()}catch(e){}const S=(db.private||{}).supplier||{};if(S.key&&S.autoSync)syncStock(false).catch(e=>console.log('stock sync failed:',e.message))},5*60*1000)}
+app.post('/api/admin/autoapi/stock',adm,async(req,res)=>{try{res.json(await syncStock(!!req.body.dry))}catch(e){res.json({ok:false,msg:e.message})}});
+// ==STOCK-SYNC-END==
 const kinds={orders:()=>db.orders,products:()=>db.products};
 app.post('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(!o)return res.status(404).json({error:'Not found'});
  recv(req,res,async f=>{try{await rmStored(o.file);o.file=await keep(f);save();res.json({name:f.name})}catch(e){res.status(400).json({error:e.message})}})});
 app.delete('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(o&&o.file){rmStored(o.file);delete o.file;save()}res.json({})});
 app.use(express.static(__dirname+'/public'));
-(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
+(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0;startStockTimer()})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
