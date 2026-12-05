@@ -250,6 +250,7 @@ app.get('/img/logo',(req,res)=>dataImg(db.settings.logo,res));
 // Reads the provider's product list and keeps options "out of stock" / products "under maintenance" up to date.
 function stockState(o){const yes=v=>v===true||v===1||v==='1'||/^(true|yes|on|active|enabled|available|in[ _-]?stock|live|online|open)$/i.test(String(v)),no=v=>v===false||v===0||v==='0'||/^(false|no|off|inactive|disabled|unavailable|out[ _-]?of[ _-]?stock|sold[ _-]?out|offline|closed|empty)$/i.test(String(v));
  for(const k of['maintenance','under_maintenance','is_maintenance','updating'])if(k in o&&typeof o[k]!='object'&&yes(o[k]))return'maint';
+ for(const k of['paused','is_paused','pause'])if(k in o&&typeof o[k]!='object'){if(yes(o[k]))return'maint';if(no(o[k]))return'in'}
  for(const k of['status','state','availability','stock_status'])if(typeof o[k]=='string'){const s=o[k];if(/maint|updat|down|paused/i.test(s))return'maint';if(no(s))return'out';if(yes(s))return'in'}
  for(const k of['stock','quantity','qty','available_stock','keys_left','remaining','in_stock_count'])if(k in o&&o[k]!==null&&o[k]!==''&&typeof o[k]!='object'&&!isNaN(+o[k]))return+o[k]>0?'in':'out';
  for(const k of['in_stock','available','is_available','active','is_active','enabled','is_enabled','status'])if(k in o&&typeof o[k]!='object'){if(no(o[k]))return'out';if(yes(o[k]))return'in'}
@@ -258,26 +259,29 @@ const STOCK_PARENT=/^(packages?|plans?|options?|variants?|items?|durations?|pric
 function stockWalk(node,out,pk,inherit){if(Array.isArray(node)){node.forEach(n=>stockWalk(n,out,pk,inherit));return}if(!node||typeof node!='object')return;
  const own=stockState(node);let id;for(const k of['package_id','pkg_id','packageId'])if(node[k]!=null&&typeof node[k]!='object'){id=node[k];break}
  if(id==null&&node.id!=null&&typeof node.id!='object'&&STOCK_PARENT.test(pk||''))id=node.id;
- const st=own!==undefined?own:((inherit==='maint'||inherit==='out')?inherit:undefined);if(id!=null&&st!==undefined)out[String(id)]=st;
+ const st=own!==undefined?own:inherit;if(id!=null&&st!==undefined)out[String(id)]=st;
  for(const k in node)if(/^\d+$/.test(k)&&node[k]&&typeof node[k]=='object'&&!Array.isArray(node[k])){const s=stockState(node[k]);if(s!==undefined&&out[k]===undefined)out[k]=s}
- const next=(own==='maint'||own==='out')?own:inherit;for(const k in node)if(node[k]&&typeof node[k]=='object')stockWalk(node[k],out,k,next)}
+ const next=own!==undefined?own:inherit;for(const k in node)if(node[k]&&typeof node[k]=='object')stockWalk(node[k],out,k,next)}
 async function syncStock(dry){const S=(db.private||{}).supplier||{};if(!S.key)return{ok:false,msg:'No API key saved yet'};
  const base=String(S.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,''),site=siteUrl();
  const r=await fetch(base+'/products',{headers:{'X-API-Key':S.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}});
  const txt=await r.text();let j=null;try{j=JSON.parse(txt)}catch(e){}
  if(!r.ok||!j||j.ok===false)return{ok:false,msg:(j&&j.error&&j.error.message)||('the API answered HTTP '+r.status),sample:txt.slice(0,1200)};
  const st={};stockWalk(j.data!==undefined?j.data:j,st,'',undefined);const now=Date.now(),changes=[];let mapped=0,matched=0;
- for(const p of db.products){const states=[];
-  for(const v of(p.variants||[])){if(!v.pkg)continue;mapped++;const s=st[String(v.pkg)];if(s===undefined)continue;matched++;states.push(s);
-   if(s!='in'){if(!v.out){changes.push({name:p.name,option:v.label,to:s=='maint'?'maintenance':'out of stock'});if(!dry){v.out=true;v.autoOut=now;v.autoSrc='api'}}else if(v.autoOut&&!dry){v.autoOut=now;v.autoSrc='api'}}
-   else if(v.out&&v.autoOut){changes.push({name:p.name,option:v.label,to:'back in stock'});if(!dry){v.out=false;delete v.autoOut;delete v.autoSrc}}}
-  if(p.pkg&&!(p.variants||[]).length){mapped++;const s=st[String(p.pkg)];if(s!==undefined){matched++;states.push(s);
+ for(const p of db.products){const vs=[];
+  for(const v of(p.variants||[])){if(!v.pkg)continue;mapped++;const s=st[String(v.pkg)];if(s===undefined)continue;matched++;vs.push([v,s])}
+  const allM=vs.length>0&&vs.every(x=>x[1]=='maint');
+  for(const[v,s]of vs){
+   if(allM||s=='in'){if(v.out&&v.autoOut){changes.push({name:p.name,option:v.label,to:'back in stock'});if(!dry){v.out=false;delete v.autoOut;delete v.autoSrc}}}
+   else if(!v.out){changes.push({name:p.name,option:v.label,to:s=='maint'?'maintenance':'out of stock'});if(!dry){v.out=true;v.autoOut=now;v.autoSrc='api'}}
+   else if(v.autoOut&&!dry){v.autoOut=now;v.autoSrc='api'}}
+  if(p.pkg&&!(p.variants||[]).length){mapped++;const s=st[String(p.pkg)];if(s!==undefined){matched++;
    if(s!='in'){if(!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}}
-   else if(p.maintenance&&p.autoMaint){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
-  if(states.length&&(p.variants||[]).length){const allM=states.every(x=>x=='maint');
+   else if(p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
+  if(vs.length&&(p.variants||[]).length){
    if(allM&&!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}
    else if(!allM&&p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
- const msg=matched?('checked '+matched+' of '+mapped+' options with an API ID, '+changes.length+' change'+(changes.length==1?'':'s')):(mapped?'the API answer has no stock information for your '+mapped+' options':'no option has an API package ID yet');
+ const msg=matched?('checked '+matched+' of '+mapped+' options with an API ID, '+changes.length+' change'+(changes.length==1?'':'s')):(mapped?'the API answer has no status information for your '+mapped+' options':'no option has an API package ID yet');
  if(!dry){db.private.supplier.lastSync={at:now,msg};save();if(changes.length)pushAdmins({title:'🔄 Stock updated automatically',body:changes.slice(0,3).map(c=>c.name+' → '+c.to).join(' · ')+(changes.length>3?' …':''),url:'/#/admin'})}
  return{ok:true,msg,changes,mapped,matched,sample:matched?'':txt.slice(0,1200)}}
 function markStockFail(p,v,e){try{const m=String(e&&e.message||e);
