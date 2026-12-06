@@ -110,7 +110,18 @@ html{-webkit-text-size-adjust:100%}img,video,iframe{max-width:100%}pre{overflow-
 .wa .lbl{white-space:nowrap}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
 @media(max-width:760px){.bell span{display:none}.bell{padding:6px 9px}}
-</style></head><body>
+@keyframes d1{from{transform:translate(0,0) scale(1)}to{transform:translate(170px,130px) scale(1.18)}}
+@keyframes d2{from{transform:translate(0,0) scale(1)}to{transform:translate(-190px,150px) scale(1.22)}}
+@keyframes d3{from{transform:translate(0,0) scale(1)}to{transform:translate(150px,-130px) scale(1.12)}}
+.bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#0b0b12,#0d0a16 60%,#0b0b12)}
+.bg i{position:absolute;border-radius:50%;will-change:transform}
+.bg i:nth-child(1){width:700px;height:700px;left:-220px;top:-240px;background:radial-gradient(circle,#ff3b4e66,transparent 65%);animation:d1 24s ease-in-out infinite alternate}
+.bg i:nth-child(2){width:640px;height:640px;right:-240px;top:18%;background:radial-gradient(circle,#7c3aed55,transparent 65%);animation:d2 28s ease-in-out infinite alternate}
+.bg i:nth-child(3){width:600px;height:600px;left:22%;bottom:-300px;background:radial-gradient(circle,#ff8a3d40,transparent 65%);animation:d3 32s ease-in-out infinite alternate}
+.bg:after{content:'';position:absolute;inset:0;background-image:linear-gradient(#ffffff0a 1px,transparent 1px),linear-gradient(90deg,#ffffff0a 1px,transparent 1px);background-size:52px 52px;-webkit-mask-image:radial-gradient(ellipse at 50% 0,#000,transparent 72%);mask-image:radial-gradient(ellipse at 50% 0,#000,transparent 72%)}
+.card:not(.wallet){background:rgba(20,20,31,.93)}
+@media(max-width:760px){.bg i:nth-child(1){width:460px;height:460px;left:-180px;top:-160px}.bg i:nth-child(2){width:420px;height:420px;right:-200px}.bg i:nth-child(3){display:none}.bg:after{background-size:40px 40px}}
+</style></head><body><div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><div class="w nav"><a href="#/" class="logo" id="logo"></a><span class="sp"></span>
 <div class="nl"><a class="l" href="#/">Home</a><a class="l" href="#/shop">Shop</a><a class="l" href="#/faq">FAQ / Tutorials</a></div><span id="auth"></span></div></header>
 <div id="ld"><div class="spin"></div></div><main class="w" id="app"><!--PRE--></main>
@@ -274,7 +285,8 @@ async function testSup(){try{const r=await api('admin/autoapi/test','POST',{});a
 async function supAuto(on){try{await api('admin/autoapi','PUT',{autoSync:on});toast(on?'Automatic stock updates are ON':'Automatic stock updates are OFF')}catch(e){alert(e.message)}}
 async function stockCheck(dry){try{modal('<p style="text-align:center;padding:20px">Checking your provider…</p>');const r=await api('admin/autoapi/stock','POST',{dry});
  const rows=(r.changes||[]).map(c=>`<div class="card row"><div><b>${esc(c.name)}</b> <small style="color:var(--mu)">${esc(c.option)}</small></div><span class="st ${c.to=='out of stock'||c.to=='maintenance'?'canceled':'completed'}">${esc(c.to)}</span></div>`).join('');
- modal(`<h3 style="margin-top:0">${dry?'Preview — nothing was changed':'Stock updated'}</h3><p style="color:var(--mu);font-size:13px">${r.ok?esc(r.msg):'Failed: '+esc(r.msg)}</p>${rows||(r.ok&&r.matched?'<p>✅ Everything already matches your provider.</p>':'')}${r.sample?`<p style="color:#fbbf24;font-size:13px">No stock information was found in the answer. Copy the text below and send it to me so I can adapt it:</p><pre style="max-height:220px;overflow:auto;user-select:text">${esc(r.sample)}</pre>`:''}<div style="margin-top:12px"><button class="btn g" onclick="modal();route()">Close</button></div>`,1)}catch(e){modal();alert(e.message)}}
+ const rep=(r.report||[]).length?`<h4 style="margin:14px 0 6px">What the provider says</h4>${r.report.map(x=>`<div class="card row"><div><b>${esc(x.name)}</b><br><small style="color:var(--mu)">Provider: ${esc(x.provider)}</small></div><span class="st ${/maintenance|out/.test(x.site)?'canceled':'completed'}" style="white-space:normal;text-align:right">Your store: ${esc(x.site)}</span></div>`).join('')}<p style="color:var(--mu);font-size:12px">Maintenance or out-of-stock that you set <b>by hand</b> is never changed by this check. It only follows the provider's pause.</p>`:'';
+ modal(`<h3 style="margin-top:0">${dry?'Preview — nothing was changed':'Stock updated'}</h3><p style="color:var(--mu);font-size:13px">${r.ok?esc(r.msg):'Failed: '+esc(r.msg)}</p>${rows||(r.ok&&r.matched?'<p>✅ Nothing to change.</p>':'')}${rep}${r.sample?`<p style="color:#fbbf24;font-size:13px">No stock information was found in the answer. Copy the text below and send it to me so I can adapt it:</p><pre style="max-height:220px;overflow:auto;user-select:text">${esc(r.sample)}</pre>`:''}<div style="margin-top:12px"><button class="btn g" onclick="modal();route()">Close</button></div>`,1)}catch(e){modal();alert(e.message)}}
 const saveFaq=async()=>{await api('admin/faqs','PUT',[...document.querySelectorAll('.fr')].map(r=>{const i=r.querySelectorAll('input,textarea');return{q:i[0].value,a:i[1].value,video:i[2].value}}));await boot();alert('Saved')};
 const saveHook=async()=>{try{await api('admin/hooks','PUT',{proof:$('#hookp').value});alert('Webhook saved ✔');route()}catch(e){alert(e.message)}};
 const testHook=async()=>{try{const r=await api('admin/hooks/test','POST',{});alert(r.ok?'Test message sent. Check your Discord channel.':'Could not send. Save a valid webhook first.')}catch(e){alert(e.message)}};
