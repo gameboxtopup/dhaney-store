@@ -20,19 +20,25 @@ const id=()=>crypto.randomBytes(6).toString('hex');
 const hash=(p,s)=>crypto.scryptSync(p,s,64).toString('hex');
 const mk=(name,email,pw,role)=>{const salt=id();return{id:id(),name,email:email.toLowerCase(),salt,hash:hash(pw,salt),role,created:Date.now()}};
 const initAdmin=()=>{if(!db.users.some(u=>u.role=='admin')){const e=process.env.ADMIN_EMAIL||'admin@dhaney.local',pw=process.env.ADMIN_PASSWORD||crypto.randomBytes(5).toString('hex');db.users.push(mk('Admin',e,pw,'admin'));save();console.log('\n=== ADMIN LOGIN ===\nEmail:',e,'\nPassword:',pw,'\n(change by deleting db.json users or set ADMIN_EMAIL/ADMIN_PASSWORD before first run)\n')}};
-const sess=new Map(),tries=new Map();
+const hs=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
+const sess={get(t){const s=(db.sessions||{})[hs(t)];return s&&s.exp>Date.now()?s.uid:undefined},
+ set(t,uid){const now=Date.now(),S=db.sessions=db.sessions||{};for(const k in S)if(S[k].exp<now)delete S[k];S[hs(t)]={uid,exp:now+30*864e5};save()},
+ touch(t){const s=(db.sessions||{})[hs(t)];if(s&&s.exp>Date.now()&&s.exp-Date.now()<25*864e5){s.exp=Date.now()+30*864e5;save();return true}return false},
+ delete(t){if(t&&db.sessions&&db.sessions[hs(t)]){delete db.sessions[hs(t)];save()}},
+ dropUser(uid){const S=db.sessions||{};for(const k in S)if(S[k].uid==uid)delete S[k]}};
+const tries=new Map();
 const UP=D+'/uploads';fs.mkdirSync(UP,{recursive:true});
 function recv(req,res,done){if((+req.headers['content-length']||0)>1073741824)return res.status(413).json({error:'File too large (max 1GB)'});
  const name=decodeURIComponent(req.headers['x-filename']||'file').replace(/[^\w.\- ]/g,'_').slice(0,120),p=UP+'/'+id()+id(),w=fs.createWriteStream(p);
  req.pipe(w);w.on('finish',()=>done({name,path:p,size:fs.statSync(p).size}));w.on('error',()=>res.status(500).json({error:'Upload failed'}))}
 app.use(express.json({limit:'12mb'}));
 app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin'});
- const c=(req.headers.cookie||'').match(/sid=([a-f0-9]+)/);const uid=c&&sess.get(c[1]);req.user=uid&&db.users.find(u=>u.id==uid);req.sid=c&&c[1];next()});
+ const c=(req.headers.cookie||'').match(/sid=([a-f0-9]+)/);const uid=c&&sess.get(c[1]);req.user=uid&&db.users.find(u=>u.id==uid);req.sid=c&&c[1];if(uid&&req.user&&sess.touch(c[1]))res.set('Set-Cookie',`sid=${c[1]}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${req.secure?'; Secure':''}`);next()});
 const need=(req,res,next)=>req.user?next():res.status(401).json({error:'Login required'});
 const adm=(req,res,next)=>req.user&&req.user.role=='admin'?next():res.status(403).json({error:'Forbidden'});
 const me=u=>u&&{id:u.id,name:u.name,email:u.email,role:u.role,created:u.created,coins:+u.coins||0,reseller:!!u.reseller};
 app.set('trust proxy',1);
-const login=(req,res,u)=>{const t=crypto.randomBytes(24).toString('hex');sess.set(t,u.id);res.set('Set-Cookie',`sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${req.secure?'; Secure':''}`)};
+const login=(req,res,u)=>{const t=crypto.randomBytes(24).toString('hex');sess.set(t,u.id);res.set('Set-Cookie',`sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${req.secure?'; Secure':''}`)};
 app.post('/api/register',(req,res)=>{const{name,email,password}=req.body;
  if(!name||!/^\S+@\S+\.\S+$/.test(email||'')||(password||'').length<6)return res.status(400).json({error:'Enter name, valid email, password (6+ chars)'});
  if(db.users.some(u=>u.email==email.toLowerCase()))return res.status(400).json({error:'Email already registered'});
@@ -132,7 +138,7 @@ app.get('/api/admin/users/:id/summary',adm,(req,res)=>{const u=db.users.find(u=>
  res.json({user:me(u),spent:spentOf(u.id),orders:os.length,completed:os.filter(o=>o.status=='completed').length,pending:os.filter(o=>o.status=='pending'||o.status=='processing').length,canceled:os.filter(o=>o.status=='canceled').length,topped:tp.filter(x=>x.status=='approved').reduce((s,x)=>s+x.amount,0),
   recent:os.slice(-10).reverse().map(o=>({id:o.id,productName:o.productName,variant:o.variant,price:o.price,status:o.status,method:o.method,created:o.created})),txns:(db.txns||[]).filter(x=>x.userId==u.id).slice(-12).reverse()})});
 app.put('/api/admin/products/:id/maintenance',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.maintenance=!!req.body.on;save();res.json({})});
-app.get('/api/admin/backup',adm,(req,res)=>{res.set('Content-Disposition','attachment; filename=dhaney-backup-'+new Date().toISOString().slice(0,10)+'.json');res.type('json').send(JSON.stringify({...db,private:undefined,hooks:undefined,subs:undefined,resets:undefined}))});
+app.get('/api/admin/backup',adm,(req,res)=>{res.set('Content-Disposition','attachment; filename=dhaney-backup-'+new Date().toISOString().slice(0,10)+'.json');res.type('json').send(JSON.stringify({...db,private:undefined,hooks:undefined,subs:undefined,resets:undefined,sessions:undefined}))});
 const lmask=n=>{const w=String(n||'Customer').trim().split(/\s+/)[0].toUpperCase();return w.length<4?w[0]+'***':w.slice(0,2)+'***'+w.slice(-1)};
 app.get('/api/live-orders',(req,res)=>{res.set('Cache-Control','no-store');res.json(db.orders.filter(o=>o.status=='completed').sort((a,b)=>(b.done||b.created)-(a.done||a.created)).slice(0,5).map(o=>{const u=db.users.find(u=>u.id==o.userId)||{},n=String(u.name||'Customer').trim().split(/\s+/);return{name:lmask(u.name),product:o.productName,variant:o.variant,price:o.price,at:o.done||o.created}}))});
 app.get('/healthz',async(req,res)=>{if(R)await sb('/rest/v1/kv?select=k&limit=1').catch(()=>{});res.send('ok')});
@@ -198,7 +204,7 @@ app.post('/api/reset',(req,res)=>{const email=String(req.body.email||'').trim().
  if(r.tries>=5){delete db.resets[email];save();return res.status(400).json({error:'Too many wrong tries. Please ask for a new code.'})}
  if(hash(code,r.salt)!==r.h){r.tries++;save();return res.status(400).json({error:'That code is not correct'})}
  const u=db.users.find(u=>u.email==email);if(!u)return res.status(400).json({error:'Account not found'});
- const salt=id();u.salt=salt;u.hash=hash(pw,salt);delete db.resets[email];for(const[tk,uid]of sess)if(uid==u.id)sess.delete(tk);save();login(req,res,u);res.json(me(u))});
+ const salt=id();u.salt=salt;u.hash=hash(pw,salt);delete db.resets[email];sess.dropUser(u.id);save();login(req,res,u);res.json(me(u))});
 app.get('/api/admin/mail',adm,(req,res)=>{const m=(db.private||{}).mail||{},c=mailCfg();res.json({set:!!c.key,tail:c.key?String(c.key).slice(-4):'',from:c.from||''})});
 app.put('/api/admin/mail',adm,(req,res)=>{db.private=db.private||{};const m=db.private.mail=db.private.mail||{};if(req.body.from!==undefined)m.from=String(req.body.from).trim().slice(0,200);if(req.body.key)m.key=String(req.body.key).trim().slice(0,200);save();res.json({})});
 app.post('/api/admin/mail/test',adm,async(req,res)=>{try{const m=otpMail('123456');await sendMail(req.user.email,'Test: '+m.subject,'This is a test email from '+brandName()+'. If you can read this, password reset emails are working.',m.html);res.json({ok:true,msg:'Sent to '+req.user.email+'. Check your inbox.'})}catch(e){res.json({ok:false,msg:e.message})}});
@@ -267,7 +273,7 @@ async function syncStock(dry){const S=(db.private||{}).supplier||{};if(!S.key)re
  const r=await fetch(base+'/products',{headers:{'X-API-Key':S.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}});
  const txt=await r.text();let j=null;try{j=JSON.parse(txt)}catch(e){}
  if(!r.ok||!j||j.ok===false)return{ok:false,msg:(j&&j.error&&j.error.message)||('the API answered HTTP '+r.status),sample:txt.slice(0,1200)};
- const st={};stockWalk(j.data!==undefined?j.data:j,st,'',undefined);const now=Date.now(),changes=[];let mapped=0,matched=0;
+ const st={};stockWalk(j.data!==undefined?j.data:j,st,'',undefined);const now=Date.now(),changes=[],report=[];let mapped=0,matched=0;
  for(const p of db.products){const vs=[];
   for(const v of(p.variants||[])){if(!v.pkg)continue;mapped++;const s=st[String(v.pkg)];if(s===undefined)continue;matched++;vs.push([v,s])}
   const allM=vs.length>0&&vs.every(x=>x[1]=='maint');
@@ -278,12 +284,17 @@ async function syncStock(dry){const S=(db.private||{}).supplier||{};if(!S.key)re
   if(p.pkg&&!(p.variants||[]).length){mapped++;const s=st[String(p.pkg)];if(s!==undefined){matched++;
    if(s!='in'){if(!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}}
    else if(p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
+  const hasMap=(p.variants||[]).some(v=>v.pkg)||(p.pkg&&!(p.variants||[]).length);
   if(vs.length&&(p.variants||[]).length){
    if(allM&&!p.maintenance){changes.push({name:p.name,option:'(whole product)',to:'maintenance'});if(!dry){p.maintenance=true;p.autoMaint=now;p.autoSrc='api'}}
-   else if(!allM&&p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}}
+   else if(!allM&&p.maintenance&&p.autoMaint&&p.autoSrc=='api'){changes.push({name:p.name,option:'(whole product)',to:'back online'});if(!dry){p.maintenance=false;delete p.autoMaint;delete p.autoSrc}}}
+  if(hasMap){const sts=vs.map(x=>x[1]);if(p.pkg&&!(p.variants||[]).length&&st[String(p.pkg)]!==undefined)sts.push(st[String(p.pkg)]);
+   const prov=!sts.length?'not found in the provider list':sts.every(x=>x=='maint')?'paused (maintenance)':sts.every(x=>x=='in')?'online':'mixed',outN=(p.variants||[]).filter(v=>v.out).length;
+   report.push({name:p.name,provider:prov,site:p.maintenance?(p.autoMaint?'under maintenance (automatic)':'under maintenance (set by you)'):outN?outN+' option'+(outN>1?'s':'')+' out of stock':'online'})}
+ }
  const msg=matched?('checked '+matched+' of '+mapped+' options with an API ID, '+changes.length+' change'+(changes.length==1?'':'s')):(mapped?'the API answer has no status information for your '+mapped+' options':'no option has an API package ID yet');
  if(!dry){db.private.supplier.lastSync={at:now,msg};save();if(changes.length)pushAdmins({title:'🔄 Stock updated automatically',body:changes.slice(0,3).map(c=>c.name+' → '+c.to).join(' · ')+(changes.length>3?' …':''),url:'/#/admin'})}
- return{ok:true,msg,changes,mapped,matched,sample:matched?'':txt.slice(0,1200)}}
+ return{ok:true,msg,changes,report,mapped,matched,sample:matched?'':txt.slice(0,1200)}}
 function markStockFail(p,v,e){try{const m=String(e&&e.message||e);
  if(/balance|insufficient|funds|credit/i.test(m)){pushAdmins({title:'⚠️ Provider wallet may be empty',body:'A purchase failed: '+m.slice(0,80)+'. Top up your provider balance.',url:'/#/admin'});return}
  if(!/stock|unavailable|sold|empty|not available|no key|out of/i.test(m))return;
