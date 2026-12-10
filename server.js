@@ -120,16 +120,28 @@ const cleanRates=x=>{x=x||{};const o={};for(const k of['INR','USDT','BDT','PKR']
 async function refreshRates(){if(db.settings.autoRates===false)return;try{const r=await fetch('https://open.er-api.com/v6/latest/NPR'),j=await r.json(),x=j&&j.rates;
  if(x){const n={INR:x.INR,USDT:x.USD,BDT:x.BDT,PKR:x.PKR};if(Object.values(n).every(v=>v>0)){db.settings.rates=n;db.settings.ratesAt=Date.now();save()}}}catch(e){console.log('rates fetch failed:',e.message)}}
 const HOOK_RX=/^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
-async function hookSend(payload,proof){const u=(db.hooks||{}).proof;if(!u)return false;
+let lastHook={};
+async function hookSend(payload,proof){const u=(db.hooks||{}).proof;if(!u){lastHook={status:0,err:'no webhook saved'};return false}
+ const ua='DiscordBot ('+siteUrl()+', 1.0)';
  try{const pl={allowed_mentions:{parse:[]},...payload},m=/^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/.exec(String(proof||''));let body,headers;
-  if(m){const ext=m[1]=='jpeg'?'jpg':m[1];pl.embeds=(pl.embeds||[]).map((e,i)=>i?e:{...e,image:{url:'attachment://proof.'+ext}});const fd=new FormData();fd.append('payload_json',JSON.stringify(pl));fd.append('files[0]',new Blob([Buffer.from(m[2],'base64')],{type:'image/'+m[1]}),'proof.'+ext);body=fd}
-  else{body=JSON.stringify(pl);headers={'Content-Type':'application/json'}}
-  const r=await fetch(u,{method:'POST',headers,body});if(!r.ok)console.log('discord webhook failed',r.status,(await r.text()).slice(0,200));return r.ok}catch(e){console.log('discord webhook error',e.message);return false}}
+  if(m){const ext=m[1]=='jpeg'?'jpg':m[1];pl.embeds=(pl.embeds||[]).map((e,i)=>i?e:{...e,image:{url:'attachment://proof.'+ext}});const fd=new FormData();fd.append('payload_json',JSON.stringify(pl));fd.append('files[0]',new Blob([Buffer.from(m[2],'base64')],{type:'image/'+m[1]}),'proof.'+ext);body=fd;headers={'User-Agent':ua}}
+  else{body=JSON.stringify(pl);headers={'Content-Type':'application/json','User-Agent':ua}}
+  const r=await fetch(u,{method:'POST',headers,body});
+  if(!r.ok){const tx=(await r.text()).slice(0,300);lastHook={status:r.status,body:tx};console.log('discord webhook failed',r.status,tx.slice(0,200));return false}
+  lastHook={status:r.status};return true}catch(e){lastHook={status:0,err:e.message};console.log('discord webhook error',e.message);return false}}
+const hookHint=h=>{const s=h.status,b=String(h.body||'').replace(/\s+/g,' ').slice(0,160);
+ if(s==404)return'Discord says this webhook does not exist any more (it was deleted, or the link is wrong). In Discord create a NEW webhook, copy its link, paste it here and press Save webhook.';
+ if(s==401)return'Discord refused the webhook key. The link may be cut short or the webhook was re-created. Copy the full link again from Discord and save it.';
+ if(s==429)return'Discord is rate-limiting this request. Wait one minute, then press Send test just once.';
+ if(s==403||/cloudflare|1015|1010|banned|blocked/i.test(b))return'Discord blocked the request coming from the hosting server ('+s+'). This can happen on shared hosting. Wait a few minutes and try once more. Details: '+b;
+ if(s==400)return'Discord did not accept the message: '+b;
+ if(!s)return h.err=='no webhook saved'?'No webhook is saved yet. Paste the link and press Save webhook first.':'The server could not reach Discord ('+(h.err||'network error')+'). Try again in a moment.';
+ return'Discord answered '+s+': '+b};
 const proofMsg=o=>({username:String(db.settings.brand||'Dhaney Cheats').slice(0,80),embeds:[{title:'🧾 Website Payment Proof',color:0x22c55e,description:'**'+String(o.productName||'').slice(0,100)+'**'+(o.variant?'\n⏱ '+String(o.variant).slice(0,60):'')+'\n💰 Price — **'+Number(o.price).toLocaleString('en-US')+' NPR**',footer:{text:'✅ Completed • '+String(db.settings.brand||'Dhaney Cheats').slice(0,60)},timestamp:new Date().toISOString()}]});
 const notifyDiscord=o=>hookSend(proofMsg(o),o.proof);
 app.get('/api/admin/hooks',adm,(req,res)=>{const u=(db.hooks||{}).proof||'';res.json({proof:!!u,tail:u.slice(-6)})});
 app.put('/api/admin/hooks',adm,(req,res)=>{db.hooks=db.hooks||{};if(req.body.remove){delete db.hooks.proof}else{const u=String(req.body.proof||'').trim();if(!HOOK_RX.test(u))return res.status(400).json({error:'That is not a valid Discord webhook URL'});db.hooks.proof=u}save();res.json({})});
-app.post('/api/admin/hooks/test',adm,async(req,res)=>{res.json({ok:await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}))})});
+app.post('/api/admin/hooks/test',adm,async(req,res)=>{const ok=await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}));res.json(ok?{ok:true}:{ok:false,status:lastHook.status||0,msg:hookHint(lastHook)})});
 app.put('/api/admin/settings',adm,(req,res)=>{Object.assign(db.settings,{brand:req.body.brand||'DHANEY CHEATS',logo:keepData(req.body.logo,db.settings.logo),whatsapp:req.body.whatsapp||'',bank:req.body.bank||'',qr:req.body.qr||{},popup:{telegram:String((req.body.popup||{}).telegram||'').slice(0,4e6),whatsapp:String((req.body.popup||{}).whatsapp||'').slice(0,4e6)},rates:cleanRates(req.body.rates),autoRates:req.body.autoRates!==false,googleClientId:String(req.body.googleClientId||'').trim().slice(0,200),social:Object.fromEntries(Object.entries(req.body.social||{}).filter(([k,v])=>/^https?:\/\//.test(v)).map(([k,v])=>[k,String(v).slice(0,300)]))});save();res.json({})});
 const spentOf=uid=>db.orders.filter(o=>o.userId==uid&&(o.status=='completed'||(o.paid&&o.status=='processing'))).reduce((s,o)=>s+(+o.price||0),0);
 app.get('/api/admin/users',adm,(req,res)=>res.json(db.users.map(u=>({...me(u),orders:db.orders.filter(o=>o.userId==u.id).length,spent:spentOf(u.id)}))));
