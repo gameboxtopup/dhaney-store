@@ -68,7 +68,7 @@ const pubProducts=u=>{const ad=u&&u.role=='admin';return db.products.filter(p=>a
 const siteUrl=()=>(db.settings.siteUrl||process.env.SITE_URL||'https://dhaneycheats.shop').replace(/\/$/,'');
 async function supplierBuy(S,pkg){const base=String(S.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,''),site=siteUrl();
  const r=await fetch(base+'/buy',{method:'POST',headers:{'X-API-Key':S.key,'Content-Type':'application/x-www-form-urlencoded',Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'},body:new URLSearchParams({package_id:String(pkg),quantity:'1'}).toString()});
- const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok){const er=new Error((j.error&&j.error.message)||'supplier error '+r.status);er.status=r.status;throw er}
+ const j=await r.json().catch(()=>({}));if(!r.ok||!j.ok)throw new Error((j.error&&j.error.message)||'supplier error '+r.status);
  const keys=((j.data&&j.data.keys)||[]).map(String);if(!keys.length)throw new Error('supplier returned no key');return{keys,oid:j.data.order_id}}
 async function autoDeliver(o,p,v){const pkg=String((v&&v.pkg)||p.pkg||'').trim(),S=(db.private||{}).supplier||{};let text='';
  if(pkg&&S.key){const r=await supplierBuy(S,pkg);text=r.keys.join('\n');o.supplierRef=r.oid}
@@ -89,7 +89,7 @@ app.post('/api/orders',need,async(req,res)=>{const b=req.body,p=db.products.find
  const o={id:'DC-'+Date.now().toString(36).toUpperCase()+id().slice(0,2).toUpperCase(),userId:req.user.id,productId:p.id,productName:p.name,img:'/img/p/'+p.id+'/0',variant:v?v.label:'',price,whatsapp:b.whatsapp,info:String(b.info||'').slice(0,200),infoLabel:p.infoLabel||'',method:b.method,proof:wallet?'':String(b.proof||'').slice(0,4e6),status:'pending',delivery:'',created:Date.now()};
  if(wallet){if(!debit(req.user,price,'purchase','Order '+o.id+' · '+p.name))return res.status(400).json({error:'Not enough coins. Please add coins to your wallet first.'});
   o.status='processing';o.paid=true;db.orders.push(o);save();
-  try{await autoDeliver(o,p,v)}catch(e){if(accessProblem(e)){console.log('auto-delivery blocked for',o.id,e.message);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};o.autoFailed=true;save();pushAdmins({title:'⚠️ Deliver by hand',body:'Wallet order '+o.id+' ('+o.productName+') is paid, but the provider API refused the call. Open Orders and deliver it.',url:'/#/admin'});return res.json({id:o.id,status:o.status,manual:true})}db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};return res.status(400).json({error:'This item is temporarily unavailable. Your coins were refunded. Please try again later.'})}
+  try{await autoDeliver(o,p,v)}catch(e){db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};return res.status(400).json({error:'This item is temporarily unavailable. Your coins were refunded. Please try again later.'})}
   if(o.status=='completed')try{notifyDiscord(o)}catch(e){}
   pushAdmins({title:'💰 Wallet order',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price,url:'/#/admin'});save();return res.json({id:o.id,status:o.status})}
  db.orders.push(o);save();pushAdmins({title:'🛒 New order to verify',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price+' · '+o.method.toUpperCase(),url:'/#/admin'});res.json({id:o.id,status:o.status})});
@@ -120,31 +120,46 @@ const cleanRates=x=>{x=x||{};const o={};for(const k of['INR','USDT','BDT','PKR']
 async function refreshRates(){if(db.settings.autoRates===false)return;try{const r=await fetch('https://open.er-api.com/v6/latest/NPR'),j=await r.json(),x=j&&j.rates;
  if(x){const n={INR:x.INR,USDT:x.USD,BDT:x.BDT,PKR:x.PKR};if(Object.values(n).every(v=>v>0)){db.settings.rates=n;db.settings.ratesAt=Date.now();save()}}}catch(e){console.log('rates fetch failed:',e.message)}}
 const HOOK_RX=/^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
-let lastHook={};
-async function hookSend(payload,proof){const HK=db.hooks||{},u=HK.relay||HK.proof;if(!u){lastHook={status:0,err:'no webhook saved'};return false}
- const ua='DiscordBot ('+siteUrl()+', 1.0)';
+let lastHook={},hookBusy=false;
+async function hookPost(payload,proof){const HK=db.hooks||{},u=HK.relay||HK.proof;if(!u)return{ok:false,status:0,err:'no webhook saved'};
+ const ua='DiscordBot ('+siteUrl()+', 1.0)',rk=HK.relay?{'X-Relay-Key':HK.rkey||''}:{};
  try{const pl={allowed_mentions:{parse:[]},...payload},m=/^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/.exec(String(proof||''));let body,headers;
-  if(m){const ext=m[1]=='jpeg'?'jpg':m[1];pl.embeds=(pl.embeds||[]).map((e,i)=>i?e:{...e,image:{url:'attachment://proof.'+ext}});const fd=new FormData();fd.append('payload_json',JSON.stringify(pl));fd.append('files[0]',new Blob([Buffer.from(m[2],'base64')],{type:'image/'+m[1]}),'proof.'+ext);body=fd;headers={'User-Agent':ua,...(HK.relay?{'X-Relay-Key':HK.rkey||''}:{})}}
-  else{body=JSON.stringify(pl);headers={'Content-Type':'application/json','User-Agent':ua,...(HK.relay?{'X-Relay-Key':HK.rkey||''}:{})}}
+  if(m){const ext=m[1]=='jpeg'?'jpg':m[1];pl.embeds=(pl.embeds||[]).map((e,i)=>i?e:{...e,image:{url:'attachment://proof.'+ext}});const fd=new FormData();fd.append('payload_json',JSON.stringify(pl));fd.append('files[0]',new Blob([Buffer.from(m[2],'base64')],{type:'image/'+m[1]}),'proof.'+ext);body=fd;headers={'User-Agent':ua,...rk}}
+  else{body=JSON.stringify(pl);headers={'Content-Type':'application/json','User-Agent':ua,...rk}}
   let r=await fetch(u,{method:'POST',headers,body});
   if(r.status==429){const ra=Number(r.headers.get('retry-after'))||0;if(ra>0&&ra<=5){await new Promise(z=>setTimeout(z,ra*1000+200));r=await fetch(u,{method:'POST',headers,body})}}
-  if(!r.ok){const tx=(await r.text()).slice(0,300);lastHook={status:r.status,body:tx};console.log('discord webhook failed',r.status,tx.slice(0,200));return false}
-  lastHook={status:r.status};return true}catch(e){lastHook={status:0,err:e.message};console.log('discord webhook error',e.message);return false}}
-const hookHint=h=>{const s=h.status,b=String(h.body||'').replace(/\s+/g,' ').slice(0,160);
+  if(!r.ok){const tx=(await r.text()).slice(0,300);return{ok:false,status:r.status,body:tx,retryAfter:Number(r.headers.get('retry-after'))||0}}
+  return{ok:true,status:r.status}}catch(e){return{ok:false,status:0,err:e.message}}}
+const hookRetryable=r=>r.status==429||r.status>=500||(r.status==0&&r.err!='no webhook saved')||(r.status==403&&/cloudflare|1015|1010|banned|blocked/i.test(r.body||''));
+function enqueueHook(payload,proof,r){const q=db.hookQueue=db.hookQueue||[];if(q.length>=40)q.shift();const wait=Math.min(Math.max((r.retryAfter||0)*1000,60000),30*60000);q.push({payload,proof:String(proof||''),tries:1,next:Date.now()+wait,at:Date.now()});save()}
+async function hookSend(payload,proof,opt){const r=await hookPost(payload,proof);if(r.ok){lastHook={status:r.status};return true}
+ lastHook=r;console.log('discord webhook failed',r.status||'',String(r.body||r.err||'').slice(0,200));if(hookRetryable(r)&&!(opt&&opt.noQueue))enqueueHook(payload,proof,r);return false}
+async function flushHookQueue(force){if(hookBusy||!(db.hookQueue||[]).length)return 0;hookBusy=true;let sent=0;
+ try{for(const it of(db.hookQueue||[]).slice()){if(!force&&it.next>Date.now())continue;const r=await hookPost(it.payload,it.proof);
+   if(r.ok){db.hookQueue=db.hookQueue.filter(x=>x!==it);sent++}
+   else{lastHook=r;it.tries++;if([400,401,404].includes(r.status)||it.tries>8||Date.now()-it.at>6*36e5)db.hookQueue=db.hookQueue.filter(x=>x!==it);else it.next=Date.now()+Math.min(Math.pow(2,it.tries)*60000,30*60000);if(r.status==429)break}}}
+ finally{hookBusy=false;save()}return sent}
+function startHookTimer(){setInterval(()=>{flushHookQueue(false).catch(()=>{})},60000)}
+const hookHint=h=>{const s=h.status,raw=String(h.body||''),b=raw.replace(/\s+/g,' ').slice(0,160);let ra=h.retryAfter||0;try{const j=JSON.parse(raw);if(j&&j.retry_after)ra=Math.max(ra,Math.ceil(+j.retry_after))}catch(e){}
+ const q=(db.hookQueue||[]).length,keep=q?' '+q+' proof message'+(q==1?' is':'s are')+' saved and will be sent automatically as soon as Discord allows it.':'';
  if((db.hooks||{}).relay&&s==401)return'The relay refused the key. The secret word saved here must be exactly the same as the KEY variable in your relay.';
  if(s==404)return'Discord says this webhook does not exist any more (it was deleted, or the link is wrong). In Discord create a NEW webhook, copy its link, paste it here and press Save webhook.';
  if(s==401)return'Discord refused the webhook key. The link may be cut short or the webhook was re-created. Copy the full link again from Discord and save it.';
- if(s==429)return'Discord is rate-limiting this request. Wait one minute, then press Send test just once.';
- if(s==403||/cloudflare|1015|1010|banned|blocked/i.test(b))return'Discord blocked the request coming from the hosting server ('+s+'). This can happen on shared hosting. Wait a few minutes and try once more. Details: '+b;
+ if(s==429||(s==403&&/cloudflare|1015|1010|banned|blocked/i.test(b))){
+  if(ra>60)return'Discord is blocking the hosting server\'s shared address for about '+Math.ceil(ra/60)+' minutes. It clears by itself, or use the free relay below so messages leave from a different address.'+keep;
+  if(ra>0)return'Discord says wait about '+ra+' seconds, then try once more.'+keep;
+  return'Discord is limiting the hosting server\'s shared address right now (status '+s+'). Wait a few minutes and press Send test once. If it keeps happening, use the free relay below.'+keep}
+ if(s==403)return'Discord refused the request ('+s+'): '+b+keep;
  if(s==400)return'Discord did not accept the message: '+b;
- if(!s)return h.err=='no webhook saved'?'No webhook is saved yet. Paste the link and press Save webhook first.':'The server could not reach Discord ('+(h.err||'network error')+'). Try again in a moment.';
- return'Discord answered '+s+': '+b};
+ if(!s)return h.err=='no webhook saved'?'No webhook is saved yet. Paste the link and press Save webhook first.':'The server could not reach Discord ('+(h.err||'network error')+'). Try again in a moment.'+keep;
+ return'Discord answered '+s+': '+b+keep};
 const proofMsg=o=>({username:String(db.settings.brand||'Dhaney Cheats').slice(0,80),embeds:[{title:'🧾 Website Payment Proof',color:0x22c55e,description:'**'+String(o.productName||'').slice(0,100)+'**'+(o.variant?'\n⏱ '+String(o.variant).slice(0,60):'')+'\n💰 Price — **'+Number(o.price).toLocaleString('en-US')+' NPR**',footer:{text:'✅ Completed • '+String(db.settings.brand||'Dhaney Cheats').slice(0,60)},timestamp:new Date().toISOString()}]});
 const notifyDiscord=o=>hookSend(proofMsg(o),o.proof);
-app.get('/api/admin/hooks',adm,(req,res)=>{const u=(db.hooks||{}).proof||'';res.json({proof:!!u,tail:u.slice(-6),relay:!!(db.hooks||{}).relay})});
+app.get('/api/admin/hooks',adm,(req,res)=>{const u=(db.hooks||{}).proof||'';res.json({proof:!!u,tail:u.slice(-6),relay:!!(db.hooks||{}).relay,queued:(db.hookQueue||[]).length})});
 app.put('/api/admin/hooks',adm,(req,res)=>{db.hooks=db.hooks||{};
  if(req.body.relay!==undefined){const u=String(req.body.relay||'').trim();if(!u){delete db.hooks.relay;delete db.hooks.rkey}else{if(!/^https:\/\/[\w.-]+(\/\S*)?$/.test(u))return res.status(400).json({error:'The relay address must start with https://'});db.hooks.relay=u;db.hooks.rkey=String(req.body.rkey||'').trim().slice(0,100)}save();return res.json({})}if(req.body.remove){delete db.hooks.proof}else{const u=String(req.body.proof||'').trim();if(!HOOK_RX.test(u))return res.status(400).json({error:'That is not a valid Discord webhook URL'});db.hooks.proof=u}save();res.json({})});
-app.post('/api/admin/hooks/test',adm,async(req,res)=>{const ok=await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}));res.json(ok?{ok:true}:{ok:false,status:lastHook.status||0,msg:hookHint(lastHook)})});
+app.post('/api/admin/hooks/test',adm,async(req,res)=>{const ok=await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}),'',{noQueue:true});if(ok)await flushHookQueue(true).catch(()=>{});res.json(ok?{ok:true,queued:(db.hookQueue||[]).length}:{ok:false,status:lastHook.status||0,msg:hookHint(lastHook)})});
+app.post('/api/admin/hooks/flush',adm,async(req,res)=>{const sent=await flushHookQueue(true);res.json({sent,left:(db.hookQueue||[]).length,msg:sent||!(db.hookQueue||[]).length?'':hookHint(lastHook)})});
 app.put('/api/admin/settings',adm,(req,res)=>{Object.assign(db.settings,{brand:req.body.brand||'DHANEY CHEATS',logo:keepData(req.body.logo,db.settings.logo),whatsapp:req.body.whatsapp||'',bank:req.body.bank||'',qr:req.body.qr||{},popup:{telegram:String((req.body.popup||{}).telegram||'').slice(0,4e6),whatsapp:String((req.body.popup||{}).whatsapp||'').slice(0,4e6)},rates:cleanRates(req.body.rates),autoRates:req.body.autoRates!==false,googleClientId:String(req.body.googleClientId||'').trim().slice(0,200),social:Object.fromEntries(Object.entries(req.body.social||{}).filter(([k,v])=>/^https?:\/\//.test(v)).map(([k,v])=>[k,String(v).slice(0,300)]))});save();res.json({})});
 const spentOf=uid=>db.orders.filter(o=>o.userId==uid&&(o.status=='completed'||(o.paid&&o.status=='processing'))).reduce((s,o)=>s+(+o.price||0),0);
 app.get('/api/admin/users',adm,(req,res)=>res.json(db.users.map(u=>({...me(u),orders:db.orders.filter(o=>o.userId==u.id).length,spent:spentOf(u.id)}))));
@@ -153,7 +168,7 @@ app.get('/api/admin/users/:id/summary',adm,(req,res)=>{const u=db.users.find(u=>
  res.json({user:me(u),spent:spentOf(u.id),orders:os.length,completed:os.filter(o=>o.status=='completed').length,pending:os.filter(o=>o.status=='pending'||o.status=='processing').length,canceled:os.filter(o=>o.status=='canceled').length,topped:tp.filter(x=>x.status=='approved').reduce((s,x)=>s+x.amount,0),
   recent:os.slice(-10).reverse().map(o=>({id:o.id,productName:o.productName,variant:o.variant,price:o.price,status:o.status,method:o.method,created:o.created})),txns:(db.txns||[]).filter(x=>x.userId==u.id).slice(-12).reverse()})});
 app.put('/api/admin/products/:id/maintenance',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.maintenance=!!req.body.on;save();res.json({})});
-app.get('/api/admin/backup',adm,(req,res)=>{res.set('Content-Disposition','attachment; filename=dhaney-backup-'+new Date().toISOString().slice(0,10)+'.json');res.type('json').send(JSON.stringify({...db,private:undefined,hooks:undefined,subs:undefined,resets:undefined,sessions:undefined}))});
+app.get('/api/admin/backup',adm,(req,res)=>{res.set('Content-Disposition','attachment; filename=dhaney-backup-'+new Date().toISOString().slice(0,10)+'.json');res.type('json').send(JSON.stringify({...db,private:undefined,hooks:undefined,subs:undefined,resets:undefined,sessions:undefined,hookQueue:undefined}))});
 const lmask=n=>{const w=String(n||'Customer').trim().split(/\s+/)[0].toUpperCase();return w.length<4?w[0]+'***':w.slice(0,2)+'***'+w.slice(-1)};
 app.get('/api/live-orders',(req,res)=>{res.set('Cache-Control','no-store');res.json(db.orders.filter(o=>o.status=='completed').sort((a,b)=>(b.done||b.created)-(a.done||a.created)).slice(0,5).map(o=>{const u=db.users.find(u=>u.id==o.userId)||{},n=String(u.name||'Customer').trim().split(/\s+/);return{name:lmask(u.name),product:o.productName,variant:o.variant,price:o.price,at:o.done||o.created}}))});
 app.get('/healthz',async(req,res)=>{if(R)await sb('/rest/v1/kv?select=k&limit=1').catch(()=>{});res.send('ok')});
@@ -182,7 +197,7 @@ app.post('/api/admin/users/:id/coins',adm,(req,res)=>{const u=db.users.find(u=>u
 app.put('/api/admin/users/:id/reseller',adm,(req,res)=>{const u=db.users.find(u=>u.id==req.params.id);if(!u)return res.status(404).json({error:'User not found'});u.reseller=!!req.body.on;save();res.json({})});
 app.put('/api/admin/products/:id/hidden',adm,(req,res)=>{const p=db.products.find(p=>p.id==req.params.id);if(!p)return res.status(404).json({});p.hidden=!!req.body.on;save();res.json({})});
 app.get('/api/admin/stats',adm,(req,res)=>{const d=new Date();d.setHours(0,0,0,0);const done=db.orders.filter(o=>o.status=='completed'),sum=a=>a.reduce((s,o)=>s+(+o.price||0),0);
- res.json({revenue:sum(done),today:sum(done.filter(o=>(o.done||o.created)>=d.getTime())),orders:db.orders.length,pending:db.orders.filter(o=>o.status=='pending').length,processing:db.orders.filter(o=>o.status=='processing').length,completed:done.length,topups:(db.topups||[]).filter(t=>t.status=='pending').length,users:db.users.length,resellers:db.users.filter(u=>u.reseller).length,coins:db.users.reduce((s,u)=>s+(+u.coins||0),0),products:db.products.length})});
+ res.json({revenue:sum(done),today:sum(done.filter(o=>(o.done||o.created)>=d.getTime())),orders:db.orders.length,pending:db.orders.filter(o=>o.status=='pending').length,completed:done.length,topups:(db.topups||[]).filter(t=>t.status=='pending').length,users:db.users.length,resellers:db.users.filter(u=>u.reseller).length,coins:db.users.reduce((s,u)=>s+(+u.coins||0),0),products:db.products.length})});
 app.get('/api/admin/autoapi',adm,(req,res)=>{const s=(db.private||{}).supplier||{};res.json({url:s.url||'https://bdpanelofficial.com/api/v1',set:!!s.key,tail:s.key?String(s.key).slice(-4):'',err:(db.private||{}).lastAutoError||null,auto:!!s.autoSync,last:s.lastSync||null})});
 app.put('/api/admin/autoapi',adm,(req,res)=>{db.private=db.private||{};const s=db.private.supplier=db.private.supplier||{};if(req.body.url!==undefined)s.url=String(req.body.url).trim().replace(/\/$/,'').slice(0,200);if(req.body.key)s.key=String(req.body.key).trim().slice(0,200);if(req.body.autoSync!==undefined)s.autoSync=!!req.body.autoSync;save();res.json({})});
 app.post('/api/admin/autoapi/test',adm,async(req,res)=>{try{const s=(db.private||{}).supplier||{};if(!s.key)return res.json({ok:false,msg:'No API key saved yet'});const site=siteUrl(),r=await fetch(String(s.url||'https://bdpanelofficial.com/api/v1').replace(/\/$/,'')+'/me',{headers:{'X-API-Key':s.key,Origin:site,Referer:site+'/','User-Agent':'DhaneyStore/1.0'}}),j=await r.json().catch(()=>({}));res.json({ok:!!j.ok,msg:j.ok?JSON.stringify(j.data).slice(0,300):((j.error&&j.error.message)||'HTTP '+r.status)})}catch(e){res.json({ok:false,msg:e.message})}});
@@ -319,11 +334,9 @@ function expireAutoStock(){let ch=false;const now=Date.now(),L=30*60*1000;for(co
 function startStockTimer(){setInterval(()=>{try{expireAutoStock()}catch(e){}const S=(db.private||{}).supplier||{};if(S.key&&S.autoSync)syncStock(false).catch(e=>console.log('stock sync failed:',e.message))},5*60*1000)}
 app.post('/api/admin/autoapi/stock',adm,async(req,res)=>{try{res.json(await syncStock(!!req.body.dry))}catch(e){res.json({ok:false,msg:e.message})}});
 // ==STOCK-SYNC-END==
-const accessProblem=e=>!!e&&(e.status==401||e.status==403||/not allowed|not authori[sz]ed|forbidden|wrong key|invalid (api )?key/i.test(String(e.message)));
-app.get('/api/admin/myip',adm,async(req,res)=>{try{const r=await fetch('https://api.ipify.org?format=json'),j=await r.json();res.json({ok:true,ip:j.ip})}catch(e){res.json({ok:false,msg:e.message})}});
 const kinds={orders:()=>db.orders,products:()=>db.products};
 app.post('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(!o)return res.status(404).json({error:'Not found'});
  recv(req,res,async f=>{try{await rmStored(o.file);o.file=await keep(f);save();res.json({name:f.name})}catch(e){res.status(400).json({error:e.message})}})});
 app.delete('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(o&&o.file){rmStored(o.file);delete o.file;save()}res.json({})});
 app.use(express.static(__dirname+'/public'));
-(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0;startStockTimer()})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
+(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0;startStockTimer();startHookTimer()})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
