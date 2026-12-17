@@ -3,12 +3,27 @@ const D=process.env.DATA_DIR||__dirname;require('fs').mkdirSync(D,{recursive:tru
 let db=fs.existsSync(F)?JSON.parse(fs.readFileSync(F)):{users:[],products:[],orders:[],faqs:[],settings:{brand:'DHANEY CHEATS',logo:'',whatsapp:'',bank:'',qr:{}}};
 const R=process.env.SUPABASE_URL,K=process.env.SUPABASE_KEY,last={};
 const sb=(path,o={})=>fetch(R+path,{...o,headers:{apikey:K,...(String(K).startsWith('eyJ')?{Authorization:'Bearer '+K}:{}),...o.headers}});
-async function loadRemote(){const r=await sb('/rest/v1/kv?select=k,v');if(!r.ok)throw new Error('Supabase load failed '+r.status+' '+await r.text());(await r.json()).forEach(x=>{db[x.k]=x.v;last[x.k]=JSON.stringify(x.v)})}
+const pfv={};
+async function loadRemote(){const r=await sb('/rest/v1/kv?select=k,v');if(!r.ok)throw new Error('Supabase load failed '+r.status+' '+await r.text());const proofs={};
+ (await r.json()).forEach(x=>{last[x.k]=JSON.stringify(x.v);if(/^proof:[ot]:/.test(x.k)){proofs[x.k]=x.v;pfv[x.k]=x.v}else db[x.k]=x.v});
+ (db.orders||[]).forEach(o=>{const p=proofs['proof:o:'+o.id];if(p&&!o.proof)o.proof=p});(db.topups||[]).forEach(o=>{const p=proofs['proof:t:'+o.id];if(p&&!o.proof)o.proof=p})}
 let busy=false,again=false;
+const stripP=a=>JSON.stringify((a||[]).map(({proof,...x})=>x));
 async function flush(){if(busy){again=true;return}busy=true;
- try{const rows=Object.keys(db).map(k=>({k,s:JSON.stringify(db[k])})).filter(x=>last[x.k]!==x.s);
-  if(rows.length){const r=await sb('/rest/v1/kv',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates'},body:'['+rows.map(x=>'{"k":'+JSON.stringify(x.k)+',"v":'+x.s+'}').join(',')+']'});
-   if(r.ok)rows.forEach(x=>last[x.k]=x.s);else console.log('SAVE FAILED',r.status,await r.text())}}catch(e){console.log('SAVE ERROR',e.message)}
+ try{const rows=[],keep=new Set();
+  for(const k of Object.keys(db))rows.push({k,s:(k=='orders'||k=='topups')?stripP(db[k]):JSON.stringify(db[k])});
+  const addP=(k,v)=>{keep.add(k);if(pfv[k]===v&&last[k]!==undefined)return;rows.push({k,s:JSON.stringify(v),pv:v})};
+  for(const o of db.orders||[])if(o.proof)addP('proof:o:'+o.id,o.proof);
+  for(const o of db.topups||[])if(o.proof)addP('proof:t:'+o.id,o.proof);
+  const todo=rows.filter(x=>{if(last[x.k]===x.s){if(x.pv!==undefined)pfv[x.k]=x.pv;return false}return true});
+  todo.sort((a,b)=>(b.k.startsWith('proof:')?1:0)-(a.k.startsWith('proof:')?1:0));
+  const send=async b=>{if(!b.length)return true;const r=await sb('/rest/v1/kv',{method:'POST',headers:{'Content-Type':'application/json',Prefer:'resolution=merge-duplicates'},body:'['+b.map(x=>'{"k":'+JSON.stringify(x.k)+',"v":'+x.s+'}').join(',')+']'});
+   if(r.ok){b.forEach(x=>{last[x.k]=x.s;if(x.pv!==undefined)pfv[x.k]=x.pv});return true}console.log('SAVE FAILED',r.status,await r.text());return false};
+  let ok=true,batch=[],size=0;
+  for(const x of todo){if(batch.length&&size+x.s.length>3e6){ok=await send(batch);batch=[];size=0;if(!ok)break}batch.push(x);size+=x.s.length}
+  if(ok)ok=await send(batch);
+  if(ok)for(const k of Object.keys(last))if(k.startsWith('proof:')&&!keep.has(k)){const r=await sb('/rest/v1/kv?k=eq.'+enc(k),{method:'DELETE'});if(r.ok){delete last[k];delete pfv[k]}}
+ }catch(e){console.log('SAVE ERROR',e.message)}
  busy=false;if(again){again=false;flush()}}
 const save=R?flush:()=>fs.writeFileSync(F,JSON.stringify(db));
 const enc=encodeURIComponent;
@@ -38,6 +53,8 @@ const need=(req,res,next)=>req.user?next():res.status(401).json({error:'Login re
 const adm=(req,res,next)=>req.user&&req.user.role=='admin'?next():res.status(403).json({error:'Forbidden'});
 const me=u=>u&&{id:u.id,name:u.name,email:u.email,role:u.role,created:u.created,coins:+u.coins||0,reseller:!!u.reseller};
 app.set('trust proxy',1);
+let compression=null;try{compression=require('compression')}catch(e){console.log('compression not installed: pages are sent uncompressed')}
+if(compression)app.use(compression());
 const login=(req,res,u)=>{const t=crypto.randomBytes(24).toString('hex');sess.set(t,u.id);res.set('Set-Cookie',`sid=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${req.secure?'; Secure':''}`)};
 app.post('/api/register',(req,res)=>{const{name,email,password}=req.body;
  if(!name||!/^\S+@\S+\.\S+$/.test(email||'')||(password||'').length<6)return res.status(400).json({error:'Enter name, valid email, password (6+ chars)'});
@@ -90,7 +107,7 @@ app.post('/api/orders',need,async(req,res)=>{const b=req.body,p=db.products.find
  if(wallet){if(!debit(req.user,price,'purchase','Order '+o.id+' · '+p.name))return res.status(400).json({error:'Not enough coins. Please add coins to your wallet first.'});
   o.status='processing';o.paid=true;db.orders.push(o);save();
   try{await autoDeliver(o,p,v)}catch(e){db.orders=db.orders.filter(x=>x.id!=o.id);credit(req.user,price,'refund','Order '+o.id+' failed');save();console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};return res.status(400).json({error:'This item is temporarily unavailable. Your coins were refunded. Please try again later.'})}
-  if(o.status=='completed')try{notifyDiscord(o)}catch(e){}
+  if(o.status=='completed'){try{notifyDiscord(o)}catch(e){}emailOrderReady(o)}
   pushAdmins({title:'💰 Wallet order',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price,url:'/#/admin'});save();return res.json({id:o.id,status:o.status})}
  db.orders.push(o);save();pushAdmins({title:'🛒 New order to verify',body:o.productName+(o.variant?' · '+o.variant:'')+' · Rs '+o.price+' · '+o.method.toUpperCase(),url:'/#/admin'});res.json({id:o.id,status:o.status})});
 app.get('/api/orders',need,(req,res)=>res.json(db.orders.filter(o=>o.userId==req.user.id).reverse().map(o=>{const p=db.products.find(p=>p.id==o.productId)||{},f=o.file||p.file,ok=o.status=='completed';return{...o,proof:undefined,file:undefined,supplierRef:undefined,delivery:ok?o.delivery:'',fileName:ok&&f?f.name:'',fileSize:ok&&f?f.size:0,filePass:ok&&f?(p.filePass||''):''}})));
@@ -99,7 +116,15 @@ app.get('/api/orders/:id/download',need,async(req,res)=>{const o=db.orders.find(
  const f=o.file||(db.products.find(p=>p.id==o.productId)||{}).file;if(!f)return res.status(404).send('No file');
  if(f.key){const r=await sb('/storage/v1/object/authenticated/files/'+enc(f.key));if(!r.ok)return res.status(404).send('File missing');res.set({'Content-Disposition':'attachment; filename="'+f.name+'"','Content-Type':'application/octet-stream'});return require('stream').Readable.fromWeb(r.body).pipe(res)}
  if(!fs.existsSync(f.path))return res.status(404).send('File missing');res.download(f.path,f.name)});
-app.get('/api/admin/orders',adm,(req,res)=>res.json(db.orders.slice().reverse().map(o=>({...o,file:undefined,fileName:o.file?o.file.name:'',pFile:!!(db.products.find(p=>p.id==o.productId)||{}).file,user:(db.users.find(u=>u.id==o.userId)||{}).email}))));
+app.get('/api/admin/orders',adm,(req,res)=>{const q=String(req.query.q||'').trim().toLowerCase(),st=String(req.query.status||'all'),lim=Math.min(300,Math.max(10,+req.query.limit||50));
+ const U=Object.fromEntries(db.users.map(u=>[u.id,u])),P=Object.fromEntries(db.products.map(p=>[p.id,p]));
+ const all=db.orders.slice().reverse().filter(o=>{if(!q)return true;const u=U[o.userId]||{};return[o.id,o.productName,o.variant,o.whatsapp,o.info,o.method,u.email,u.name].join(' ').toLowerCase().includes(q)});
+ const counts={all:all.length,pending:0,processing:0,completed:0,canceled:0};all.forEach(o=>{if(counts[o.status]!==undefined)counts[o.status]++});
+ const list=st=='all'?all:all.filter(o=>o.status==st);
+ res.json({total:list.length,counts,items:list.slice(0,lim).map(o=>({...o,proof:undefined,hasProof:!!o.proof,proofDeleted:!!o.proofDeleted,file:undefined,fileName:o.file?o.file.name:'',pFile:!!(P[o.productId]||{}).file,user:(U[o.userId]||{}).email}))})});
+const privImg=(s,res)=>{const m=/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(String(s||''));if(!m)return res.status(404).end();res.set({'Content-Type':m[1],'Cache-Control':'private, max-age=600'});res.end(Buffer.from(m[2],'base64'))};
+app.get('/api/admin/orders/:id/proof',adm,(req,res)=>{const o=db.orders.find(o=>o.id==req.params.id);privImg(o&&o.proof,res)});
+app.get('/api/admin/topups/:id/proof',adm,(req,res)=>{const o=(db.topups||[]).find(o=>o.id==req.params.id);privImg(o&&o.proof,res)});
 app.put('/api/admin/orders/:id',adm,async(req,res)=>{const o=db.orders.find(o=>o.id==req.params.id);if(!o)return res.status(404).json({});const prev=o.status;
  if(['pending','processing','completed','canceled'].includes(req.body.status))o.status=req.body.status;
  const typed=String(req.body.delivery||'').trim();let auto=false,warn='';
@@ -107,7 +132,7 @@ app.put('/api/admin/orders/:id',adm,async(req,res)=>{const o=db.orders.find(o=>o
   if(p){try{const r=await autoDeliver(o,p,v);if(r=='done'){auto=true;o.autoOk=true}else warn='Payment verified. This product has no automatic delivery set up, so please deliver the key by hand.'}
    catch(e){console.log('auto-delivery failed for',o.id,e.message);markStockFail(p,v,e);(db.private=db.private||{}).lastAutoError={at:Date.now(),order:o.id,msg:String(e.message).slice(0,300)};warn='Auto-delivery failed ('+String(e.message).slice(0,120)+'). The order stays "processing". Press Save again to retry, or deliver by hand.'}}}
  if(o.status=='completed'&&!o.done)o.done=Date.now();
- if(o.status=='completed'&&prev!='completed'){try{notifyDiscord(o)}catch(e){}pushUser(o.userId,{title:'✅ Your order is ready',body:o.productName+(o.variant?' · '+o.variant:'')+' — open your dashboard to see your key.',url:'/#/account'})}
+ if(o.status=='completed'&&prev!='completed'){try{notifyDiscord(o)}catch(e){}emailOrderReady(o);pushUser(o.userId,{title:'✅ Your order is ready',body:o.productName+(o.variant?' · '+o.variant:'')+' — open your dashboard to see your key.',url:'/#/account'})}
  if(o.status=='canceled'&&o.paid&&!o.refunded){const u=db.users.find(u=>u.id==o.userId);if(u){credit(u,+o.price||0,'refund','Order '+o.id+' canceled');o.refunded=true;pushUser(u.id,{title:'🪙 Coins refunded',body:'Rs '+o.price+' was returned to your wallet.',url:'/#/account'})}}
  if(!auto&&(typed||!o.delivery||o.status!='completed'))o.delivery=String(req.body.delivery||'').slice(0,5000);
  save();res.json({auto,warn})});
@@ -139,6 +164,11 @@ async function flushHookQueue(force){if(hookBusy||!(db.hookQueue||[]).length)ret
    if(r.ok){db.hookQueue=db.hookQueue.filter(x=>x!==it);sent++}
    else{lastHook=r;it.tries++;if([400,401,404].includes(r.status)||it.tries>8||Date.now()-it.at>6*36e5)db.hookQueue=db.hookQueue.filter(x=>x!==it);else it.next=Date.now()+Math.min(Math.pow(2,it.tries)*60000,30*60000);if(r.status==429)break}}}
  finally{hookBusy=false;save()}return sent}
+function cleanProofs(){const now=Date.now(),D=864e5;let n=0;
+ for(const o of db.orders){if(!o.proof)continue;const fin=o.status=='completed'||o.status=='canceled',age=now-(fin?(o.done||o.created):o.created);if(fin?age>7*D:age>30*D){delete o.proof;o.proofDeleted=true;n++}}
+ for(const o of db.topups||[]){if(!o.proof)continue;const fin=o.status!='pending',age=now-(fin?(o.done||o.created):o.created);if(fin?age>7*D:age>30*D){delete o.proof;o.proofDeleted=true;n++}}
+ if(n){save();console.log('deleted '+n+' old payment screenshot'+(n==1?'':'s'))}return n}
+function startMaintTimer(){setTimeout(()=>{try{cleanProofs()}catch(e){}},20000);setInterval(()=>{try{cleanProofs()}catch(e){}},6*36e5)}
 function startHookTimer(){setInterval(()=>{flushHookQueue(false).catch(()=>{})},60000)}
 const hookHint=h=>{const s=h.status,raw=String(h.body||''),b=raw.replace(/\s+/g,' ').slice(0,160);let ra=h.retryAfter||0;try{const j=JSON.parse(raw);if(j&&j.retry_after)ra=Math.max(ra,Math.ceil(+j.retry_after))}catch(e){}
  const q=(db.hookQueue||[]).length,keep=q?' '+q+' proof message'+(q==1?' is':'s are')+' saved and will be sent automatically as soon as Discord allows it.':'';
@@ -160,7 +190,7 @@ app.put('/api/admin/hooks',adm,(req,res)=>{db.hooks=db.hooks||{};
  if(req.body.relay!==undefined){const u=String(req.body.relay||'').trim();if(!u){delete db.hooks.relay;delete db.hooks.rkey}else{if(!/^https:\/\/[\w.-]+(\/\S*)?$/.test(u))return res.status(400).json({error:'The relay address must start with https://'});db.hooks.relay=u;db.hooks.rkey=String(req.body.rkey||'').trim().slice(0,100)}save();return res.json({})}if(req.body.remove){delete db.hooks.proof}else{const u=String(req.body.proof||'').trim();if(!HOOK_RX.test(u))return res.status(400).json({error:'That is not a valid Discord webhook URL'});db.hooks.proof=u}save();res.json({})});
 app.post('/api/admin/hooks/test',adm,async(req,res)=>{const ok=await hookSend(proofMsg({productName:'TEST PRODUCT',variant:'3 HOURS',price:100}),'',{noQueue:true});if(ok)await flushHookQueue(true).catch(()=>{});res.json(ok?{ok:true,queued:(db.hookQueue||[]).length}:{ok:false,status:lastHook.status||0,msg:hookHint(lastHook)})});
 app.post('/api/admin/hooks/flush',adm,async(req,res)=>{const sent=await flushHookQueue(true);res.json({sent,left:(db.hookQueue||[]).length,msg:sent||!(db.hookQueue||[]).length?'':hookHint(lastHook)})});
-app.put('/api/admin/settings',adm,(req,res)=>{Object.assign(db.settings,{brand:req.body.brand||'DHANEY CHEATS',logo:keepData(req.body.logo,db.settings.logo),whatsapp:req.body.whatsapp||'',bank:req.body.bank||'',qr:req.body.qr||{},popup:{telegram:String((req.body.popup||{}).telegram||'').slice(0,4e6),whatsapp:String((req.body.popup||{}).whatsapp||'').slice(0,4e6)},rates:cleanRates(req.body.rates),autoRates:req.body.autoRates!==false,googleClientId:String(req.body.googleClientId||'').trim().slice(0,200),social:Object.fromEntries(Object.entries(req.body.social||{}).filter(([k,v])=>/^https?:\/\//.test(v)).map(([k,v])=>[k,String(v).slice(0,300)]))});save();res.json({})});
+app.put('/api/admin/settings',adm,(req,res)=>{Object.assign(db.settings,{brand:req.body.brand||'DHANEY CHEATS',logo:keepData(req.body.logo,db.settings.logo),whatsapp:req.body.whatsapp||'',bank:req.body.bank||'',qr:keepMap(req.body.qr,db.settings.qr),popup:{telegram:keepData((req.body.popup||{}).telegram,(db.settings.popup||{}).telegram),whatsapp:keepData((req.body.popup||{}).whatsapp,(db.settings.popup||{}).whatsapp)},rates:cleanRates(req.body.rates),autoRates:req.body.autoRates!==false,googleClientId:String(req.body.googleClientId||'').trim().slice(0,200),social:Object.fromEntries(Object.entries(req.body.social||{}).filter(([k,v])=>/^https?:\/\//.test(v)).map(([k,v])=>[k,String(v).slice(0,300)]))});save();res.json({})});
 const spentOf=uid=>db.orders.filter(o=>o.userId==uid&&(o.status=='completed'||(o.paid&&o.status=='processing'))).reduce((s,o)=>s+(+o.price||0),0);
 app.get('/api/admin/users',adm,(req,res)=>res.json(db.users.map(u=>({...me(u),orders:db.orders.filter(o=>o.userId==u.id).length,spent:spentOf(u.id)}))));
 app.get('/api/admin/users/:id/summary',adm,(req,res)=>{const u=db.users.find(u=>u.id==req.params.id);if(!u)return res.status(404).json({error:'User not found'});
@@ -188,7 +218,7 @@ app.post('/api/topups',need,(req,res)=>{const b=req.body,amt=Math.floor(+b.amoun
  (db.topups=db.topups||[]).push({id:'TP-'+Date.now().toString(36).toUpperCase()+id().slice(0,2).toUpperCase(),userId:req.user.id,amount:amt,method:b.method,proof:String(b.proof).slice(0,4e6),status:'pending',created:Date.now()});save();pushAdmins({title:'🪙 New top-up request',body:'Rs '+amt+' via '+b.method.toUpperCase()+' from '+req.user.name,url:'/#/admin'});res.json({})});
 app.get('/api/topups',need,(req,res)=>res.json((db.topups||[]).filter(t=>t.userId==req.user.id).reverse().slice(0,20).map(({proof,...t})=>t)));
 app.get('/api/wallet',need,(req,res)=>res.json((db.txns||[]).filter(t=>t.userId==req.user.id).reverse().slice(0,30)));
-app.get('/api/admin/topups',adm,(req,res)=>res.json((db.topups||[]).slice().reverse().slice(0,100).map(t=>{const u=db.users.find(u=>u.id==t.userId)||{};return{...t,user:u.email,name:u.name}})));
+app.get('/api/admin/topups',adm,(req,res)=>res.json((db.topups||[]).slice().reverse().slice(0,100).map(t=>{const u=db.users.find(u=>u.id==t.userId)||{};return{...t,proof:undefined,hasProof:!!t.proof,proofDeleted:!!t.proofDeleted,user:u.email,name:u.name}})));
 app.put('/api/admin/topups/:id',adm,(req,res)=>{const t=(db.topups||[]).find(t=>t.id==req.params.id);if(!t)return res.status(404).json({error:'Not found'});if(t.status!='pending')return res.status(400).json({error:'Already '+t.status});
  if(req.body.action=='approve'){const u=db.users.find(u=>u.id==t.userId);if(!u)return res.status(400).json({error:'User not found'});credit(u,t.amount,'topup','Top-up '+t.id+' ('+t.method+')');t.status='approved';pushUser(u.id,{title:'🪙 Coins added',body:t.amount+' coins were added to your wallet.',url:'/#/account'})}
  else if(req.body.action=='reject')t.status='rejected';else return res.status(400).json({error:'Bad action'});t.done=Date.now();save();res.json({})});
@@ -207,7 +237,8 @@ const vh=s=>crypto.createHash('md5').update(String(s).length+String(s).slice(-48
 const esc2=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const keepData=(v,old)=>/^data:image\//.test(v||'')?v:(v?old||'':'');
 const keepImgs=(arr,x)=>arr.filter(Boolean).slice(0,3).map(s=>{const m=/^\/img\/p\/([^\/?]+)\/(\d+)/.exec(String(s));if(!m)return s;const q=db.products.find(z=>z.id==m[1]);return q&&((q.imgs&&q.imgs[+m[2]])||(+m[2]==0?q.img:''))||null}).filter(Boolean);
-const pubSettings=()=>({...db.settings,logo:db.settings.logo?'/img/logo?v='+vh(db.settings.logo):''});
+const pubSettings=()=>{const s=db.settings,q={},po={};for(const k in(s.qr||{}))if(s.qr[k])q[k]='/img/s/qr-'+k+'?v='+vh(s.qr[k]);for(const k in(s.popup||{}))if(s.popup[k])po[k]='/img/s/pop-'+k+'?v='+vh(s.popup[k]);return{...s,logo:s.logo?'/img/logo?v='+vh(s.logo):'',qr:q,popup:po}};
+const keepMap=(n,o)=>{const r={};for(const k in(n||{}))r[k]=keepData(n[k],(o||{})[k]);return r};
 const brandName=()=>db.settings.brand||'Dhaney Cheats';
 // ---------- email (HTTPS API, works on free hosting; SMTP ports are blocked there)
 const MAIL_URL=process.env.MAIL_API_URL||'https://api.resend.com/emails';
@@ -218,6 +249,10 @@ async function sendMail(to,subject,text,html){const c=mailCfg();if(!c.key||!c.fr
 const otpMail=code=>({subject:code+' is your '+brandName()+' password reset code',
  text:'Your '+brandName()+' password reset code is '+code+'.\n\nIt expires in 10 minutes. If you did not ask for this, you can safely ignore this email.',
  html:'<div style="font-family:Arial,Helvetica,sans-serif;max-width:440px;margin:auto;padding:20px;color:#111"><h2 style="margin:0 0 12px">Reset your password</h2><p>Use this code to reset your password on '+esc2(brandName())+':</p><p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:16px 0">'+code+'</p><p style="color:#555">This code expires in 10 minutes. If you did not ask for it, you can ignore this email.</p></div>'});
+function emailOrderReady(o){try{const mc=(db.private||{}).mail||{};if(mc.orderMail===false)return;const c=mailCfg();if(!c.key||!c.from)return;const u=db.users.find(u=>u.id==o.userId);if(!u||!u.email)return;
+ const b=brandName(),link=siteUrl()+'/#/account',item=o.productName+(o.variant?' · '+o.variant:'');
+ sendMail(u.email,'Your order '+o.id+' is ready – '+b,'Hi '+u.name+',\n\nYour order is ready: '+item+' (order '+o.id+').\n\nOpen your dashboard to see your key or download your file:\n'+link+'\n\nThank you for shopping with '+b+'.',
+  '<div style="font-family:Arial,Helvetica,sans-serif;max-width:460px;margin:auto;padding:20px;color:#111"><h2 style="margin:0 0 12px">Your order is ready ✅</h2><p>Hi '+esc2(u.name)+', your order <b>'+esc2(item)+'</b> (order '+esc2(o.id)+') is ready.</p><p><a href="'+esc2(link)+'" style="display:inline-block;background:#e11d48;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold">Open my dashboard</a></p><p style="color:#555">Your key or file is waiting there. Thank you for shopping with '+esc2(b)+'.</p></div>').catch(e=>console.log('order email failed:',e.message))}catch(e){}}
 app.post('/api/forgot',async(req,res)=>{const email=String(req.body.email||'').trim().toLowerCase();
  if(!/^\S+@\S+\.\S+$/.test(email))return res.status(400).json({error:'Enter a valid email address'});
  const k='f:'+req.ip,tt=tries.get(k)||{n:0,at:Date.now()};if(Date.now()-tt.at>36e5){tt.n=0;tt.at=Date.now()}if(tt.n>=8)return res.status(429).json({error:'Too many requests. Please try again in an hour.'});tt.n++;tries.set(k,tt);
@@ -235,8 +270,8 @@ app.post('/api/reset',(req,res)=>{const email=String(req.body.email||'').trim().
  if(hash(code,r.salt)!==r.h){r.tries++;save();return res.status(400).json({error:'That code is not correct'})}
  const u=db.users.find(u=>u.email==email);if(!u)return res.status(400).json({error:'Account not found'});
  const salt=id();u.salt=salt;u.hash=hash(pw,salt);delete db.resets[email];sess.dropUser(u.id);save();login(req,res,u);res.json(me(u))});
-app.get('/api/admin/mail',adm,(req,res)=>{const m=(db.private||{}).mail||{},c=mailCfg();res.json({set:!!c.key,tail:c.key?String(c.key).slice(-4):'',from:c.from||''})});
-app.put('/api/admin/mail',adm,(req,res)=>{db.private=db.private||{};const m=db.private.mail=db.private.mail||{};if(req.body.from!==undefined)m.from=String(req.body.from).trim().slice(0,200);if(req.body.key)m.key=String(req.body.key).trim().slice(0,200);save();res.json({})});
+app.get('/api/admin/mail',adm,(req,res)=>{const m=(db.private||{}).mail||{},c=mailCfg();res.json({set:!!c.key,tail:c.key?String(c.key).slice(-4):'',from:c.from||'',orderMail:m.orderMail!==false})});
+app.put('/api/admin/mail',adm,(req,res)=>{db.private=db.private||{};const m=db.private.mail=db.private.mail||{};if(req.body.from!==undefined)m.from=String(req.body.from).trim().slice(0,200);if(req.body.key)m.key=String(req.body.key).trim().slice(0,200);if(req.body.orderMail!==undefined)m.orderMail=!!req.body.orderMail;save();res.json({})});
 app.post('/api/admin/mail/test',adm,async(req,res)=>{try{const m=otpMail('123456');await sendMail(req.user.email,'Test: '+m.subject,'This is a test email from '+brandName()+'. If you can read this, password reset emails are working.',m.html);res.json({ok:true,msg:'Sent to '+req.user.email+'. Check your inbox.'})}catch(e){res.json({ok:false,msg:e.message})}});
 // ---------- browser (desktop / phone) alerts
 function vapid(){if(!webpush)return;db.private=db.private||{};if(!db.private.vapid){db.private.vapid=webpush.generateVAPIDKeys();save()}try{webpush.setVapidDetails('mailto:'+(process.env.ADMIN_EMAIL||'admin@dhaneycheats.shop'),db.private.vapid.publicKey,db.private.vapid.privateKey)}catch(e){console.log('push key error',e.message)}}
@@ -281,6 +316,7 @@ app.get('/sitemap.xml',(req,res)=>{const u=siteUrl(),urls=['/','/shop','/faq',..
 const dataImg=(s,res)=>{const m=/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(String(s||''));if(!m)return res.status(404).end();res.set({'Content-Type':m[1],'Cache-Control':'public, max-age=31536000, immutable'});res.end(Buffer.from(m[2],'base64'))};
 app.get('/img/p/:id/:n',(req,res)=>{const p=db.products.find(x=>x.id==req.params.id);if(!p)return res.status(404).end();const n=+req.params.n||0;dataImg((p.imgs&&p.imgs[n])||(n==0?p.img:''),res)});
 app.get('/img/logo',(req,res)=>dataImg(db.settings.logo,res));
+app.get('/img/s/:k',(req,res)=>{const k=String(req.params.k),s=db.settings;dataImg(k.startsWith('qr-')?(s.qr||{})[k.slice(3)]:k.startsWith('pop-')?(s.popup||{})[k.slice(4)]:'',res)});
 // ==MAIL-SEO-PUSH-END==
 // ==STOCK-SYNC-START==
 // Reads the provider's product list and keeps options "out of stock" / products "under maintenance" up to date.
@@ -339,4 +375,4 @@ app.post('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds
  recv(req,res,async f=>{try{await rmStored(o.file);o.file=await keep(f);save();res.json({name:f.name})}catch(e){res.status(400).json({error:e.message})}})});
 app.delete('/api/admin/:k(orders|products)/:id/file',adm,(req,res)=>{const o=kinds[req.params.k]().find(o=>o.id==req.params.id);if(o&&o.file){rmStored(o.file);delete o.file;save()}res.json({})});
 app.use(express.static(__dirname+'/public'));
-(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0;startStockTimer();startHookTimer()})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
+(async()=>{if(R)await loadRemote();initAdmin();db.hooks=db.hooks||{};db.subs=db.subs||[];vapid();{let ch=false;db.orders.forEach(o=>{if(String(o.img||'').startsWith('data:')){o.img='/img/p/'+o.productId+'/0';ch=true}});if(ch)save()}db.settings.rates=db.settings.rates||RATE_DEF;refreshRates();setInterval(refreshRates,6*3600*1000);const srv=app.listen(process.env.PORT||3000,()=>console.log('Store running on http://localhost:'+(process.env.PORT||3000)+(R?' (online database)':' (local files)')));srv.requestTimeout=0;startStockTimer();startHookTimer();startMaintTimer()})().catch(e=>{console.error('START FAILED:',e.message);process.exit(1)});
