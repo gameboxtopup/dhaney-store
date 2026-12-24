@@ -132,6 +132,17 @@ header{box-shadow:0 10px 30px #00000055}
 .pc .desc{min-height:1.4em}
 .btn:not(.g):not(.o):not(:disabled){box-shadow:0 6px 18px #ff3b4e40}
 @media(max-width:760px){.bdg{font-size:9px;padding:2px 6px;right:6px;top:6px;border-radius:5px}.live.low{top:26px}.pc>div:first-child:before{height:46px}.pc:hover{box-shadow:none;transform:none}}
+html,body{max-width:100%}body{overflow-x:clip}.w{width:100%}
+.grid>*,.card{min-width:0}.pc .b>div:first-child,.pc .desc,.hero p{overflow-wrap:anywhere}
+@media(max-width:760px){
+header .nav{padding:0 12px}
+.hero{padding:22px 0 12px}.hero h1{font-size:clamp(24px,8vw,34px)}.hero p{font-size:14px;margin:6px 0 14px}.hero .btn{padding:10px 14px;font-size:14px}
+.steps{grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 4px}.step{flex-direction:column;text-align:center;gap:6px;padding:10px 6px}.step small{display:none}.step span{font-size:12px;line-height:1.25}.step b{width:28px;height:28px;font-size:13px}
+.bg i{animation:none;will-change:auto}.hero:before{animation:none}
+header{backdrop-filter:none;-webkit-backdrop-filter:none;background:#0b0b12}
+#bn{backdrop-filter:none;-webkit-backdrop-filter:none;background:#0e0e17}
+.grid .pc{animation:none}#app>*{animation-duration:.25s}
+}
 </style></head><body><div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><div class="w nav"><a href="#/" class="logo" id="logo"></a><span class="sp"></span>
 <div class="nl"><a class="l" href="#/">Home</a><a class="l" href="#/shop">Shop</a><a class="l" href="#/faq">FAQ / Tutorials</a></div><span id="auth"></span></div></header>
@@ -284,6 +295,10 @@ const ordSearch=q=>{OQ=q;OLIM=50;clearTimeout(oTimer);oTimer=setTimeout(ordReloa
 const ordStatus=s=>{OST=s;OLIM=50;document.querySelectorAll('.opill').forEach(p=>p.classList.toggle('on',p.dataset.s==s));ordReload()};
 const ordMore=()=>{OLIM+=50;ordReload()};
 function bdgPrev(){const v=$('#pbd').value.trim(),e=$('#pbp');e.textContent=v;e.className='bdg '+$('#pbc').value;e.style.display=v?'inline-block':'none'}
+R.debug=()=>{setTimeout(()=>{try{const w=innerWidth,de=document.documentElement||{},vv=window.visualViewport||{};
+ const wide=[...document.querySelectorAll('body *')].filter(e=>{if(e.closest('.bg')||e.closest('#bn')||e.closest('#soc')||e.closest('.wa'))return false;const r=e.getBoundingClientRect();return r.width>0&&r.right>w+1}).slice(0,8).map(e=>e.tagName.toLowerCase()+(e.id?'#'+e.id:'')+(typeof e.className=='string'&&e.className?'.'+e.className.split(' ')[0]:'')+'  → right edge at '+Math.round(e.getBoundingClientRect().right));
+ const el=document.querySelector('#dbg');if(el)el.textContent=['Window width (CSS px):  '+w,'Window height:           '+innerHeight,'Screen width x height:   '+screen.width+' x '+screen.height,'Pixel ratio:             '+devicePixelRatio,'Visible area width:      '+(vv.width||'?')+'   page zoom: '+(vv.scale||'?'),'Page content width:      '+de.clientWidth+'   (scrollable width: '+de.scrollWidth+')','Header width:            '+(()=>{const hd=document.querySelector('header');return hd&&hd.getBoundingClientRect?Math.round(hd.getBoundingClientRect().width):'?'})(),'','Things wider than the window:',wide.length?wide.join('\n'):'  none','','Browser: '+navigator.userAgent].join('\n')}catch(e){const el=document.querySelector('#dbg');if(el)el.textContent='error: '+e.message}},300);
+ return`<h1>Screen check</h1><p style="color:var(--mu)">Take a screenshot of this whole page and send it to your developer.</p><pre id="dbg" style="font-size:12px">measuring…</pre>`};
 const faqRow=f=>`<div class="card fr" style="padding:12px;margin-bottom:10px"><input placeholder="Question (e.g. How to buy?)" value="${esc(f.q)}"><textarea rows="2" placeholder="Answer">${esc(f.a)}</textarea><input placeholder="YouTube / video link (optional)" value="${esc(f.video)}"><button class="btn g s" onclick="this.parentNode.remove()">Remove</button></div>`;
 async function upFile(kind,id,inp){const f=$('#'+inp).files[0];if(!f)return alert('Choose a file first');modal('<p>Uploading '+esc(f.name)+'… please wait, do not close this page.</p>');
  try{const r=await fetch(`/api/admin/${kind}/${id}/file`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(f.name)},body:f});const j=await r.json();if(!r.ok)throw new Error(j.error);await boot();alert('Uploaded ✔')}catch(e){modal();alert(e.message)}}
